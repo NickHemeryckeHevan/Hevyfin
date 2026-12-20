@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import '../api/jellyfin.dart';
 import '../state/app_state.dart';
+import '../state/audio_pick.dart';
 import '../state/device.dart';
 import '../state/downloads.dart';
 import '../state/link.dart';
@@ -123,6 +124,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
   /// The credits card was waved away ("Watch credits") for this episode.
   bool _creditsDismissed = false;
 
+  /// TV: the credits card's button the remote is on (Left: Watch credits, Right: Play now).
+  bool _cardOnWatch = false;
+
   /// Episodes that rolled on by themselves since anyone last touched a key or the screen;
   /// at 3 the player asks whether anyone's still watching before the next one.
   static int _autoAdvances = 0;
@@ -227,7 +231,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
         await _applyPassthrough();
         if (_libass) await mpvSubStyle(_player, _app);
       }
-      if (Host.isWeb) info = await _webAudioFor(id, info, audio);
+      // A transcode carries one audio track (the server's pick): ask for the preferred language's track, as the web does.
+      if (Host.isWeb || info.isTranscode) {
+        info = await _webAudioFor(id, info, audio);
+      } else {
+        info = await _audibleFor(id, info, audio);
+      }
       final handover = id == widget.id ? widget.start : null;
       final start = handover ?? (item.resumePosition > const Duration(seconds: 30) && (item.progress ?? 0) < .95 ? item.resumePosition : Duration.zero);
       // Back to a show after a while: a reminder of where it was, before it plays.
@@ -236,10 +245,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
       if (!Host.isWeb) {
         unawaited(ensureAudio(_player, audio));
 
-        _externalSubs = [
-          for (final s in info.streams.where((s) => s.type == 'Subtitle' && (s.isExternal || info.isTranscode) && s.isText))
-            SubtitleTrack.uri(_c.subtitleUrl(id, info, s), title: s.title, language: s.language),
-        ];
+        _externalSubs = _externalFor(id, info);
         // A transcode carries no subtitles, so load the preferred one ourselves.
         if (info.isTranscode && sub.isNotEmpty) {
           final want = info.streams.where((s) => s.type == 'Subtitle' && s.isText && _langMatches(s.language, sub));
@@ -316,7 +322,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
               _player.seek(seg.end);
               if (mounted) toast(context, seg.type == 'Recap' ? 'Skipped the recap' : 'Skipped the intro');
             }
-            final flags = '${seg?.start}|$_nearEnd|${_sceneSkip?.to}';
+            final flags = '${seg?.start}|$_nearEnd|${_sceneSkip?.to}|$_creditsSkip';
             if (flags != _overlayFlags) setState(() => _overlayFlags = flags);
             // The credits are rolling: count down to the next episode over them (unless the
             // sleep timer says this is the last one).
@@ -359,12 +365,38 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     _cues = const [];
     _burnt = false;
     final audios = info.streams.where((s) => s.type == 'Audio').toList();
-    final playing = info.isTranscode ? info.defaultAudio : (audios.where((s) => s.raw['IsDefault'] == true).firstOrNull ?? audios.firstOrNull)?.index;
+    // In a transcode the track is the one in its URL: without one there, ffmpeg takes the file's first track, whatever
+    // the server calls the default (default English, yet the stream was Japanese).
+    final playing = info.isTranscode ? info.transcodeAudio : (audios.where((s) => s.raw['IsDefault'] == true).firstOrNull ?? audios.firstOrNull)?.index;
     final want = audios.where((s) => _langMatches(s.language, lang)).firstOrNull;
     _webAudio = playing;
     if (want == null || want.index == playing) return info;
     _webAudio = want.index;
     return _c.playbackInfo(id, maxBitrate: _maxBitrate, audioIndex: want.index, transcode: true);
+  }
+
+  bool _aidForced = false;
+
+  /// Direct play: names the track for mpv when the one it would take can't be decoded here (TrueHD on Android); with no
+  /// other one in that language, the server converts it.
+  Future<PlaybackInfo> _audibleFor(String id, PlaybackInfo info, String lang) async {
+    if (!hasMpv(_player)) return info;
+    final audios = info.streams.where((s) => s.type == 'Audio' && !s.isExternal).toList();
+    final pick = pickAudio([
+      for (final a in audios)
+        (codec: a.codec, language: a.language, title: a.title, channels: (a.raw['Channels'] as num?)?.toInt() ?? 0, isDefault: a.raw['IsDefault'] == true),
+    ], (l) => _langMatches(l, lang));
+    final play = pick?.play;
+    if (pick != null && play != null && play != pick.own) {
+      await mpvSet(_player, 'aid', '${play + 1}');
+      _aidForced = true;
+      return info;
+    }
+    if (_aidForced) await mpvSet(_player, 'aid', 'auto');
+    _aidForced = false;
+    if (pick == null || play != null) return info;
+    _webAudio = audios[pick.own].index;
+    return _c.playbackInfo(id, maxBitrate: _maxBitrate, audioIndex: _webAudio, transcode: true);
   }
 
   Future<void> _webShowSubtitle(String id, PlaybackInfo info, MediaStream s) async {
@@ -377,6 +409,36 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
       });
     } catch (e) {
       if (mounted) toast(context, '$e');
+    }
+  }
+
+  List<SubtitleTrack> _externalFor(String id, PlaybackInfo info) => [
+    for (final s in info.streams.where((s) => s.type == 'Subtitle' && (s.isExternal || info.isTranscode) && s.isText))
+      SubtitleTrack.uri(_c.subtitleUrl(id, info, s), title: s.title, language: s.language),
+  ];
+
+  /// A transcode (the TV, for what its hardware can't decode) has one audio track: another one is a new stream from
+  /// the server, from here on, with the subtitle that was showing.
+  Future<void> _reopenAudio(int audio) async {
+    final item = _item, old = _info;
+    if (item == null || old == null || audio == _webAudio) return;
+    final at = _player.state.position;
+    final sub = _player.state.track.subtitle;
+    try {
+      final info = await _c.playbackInfo(item.id, maxBitrate: _maxBitrate, audioIndex: audio, transcode: true);
+      unawaited(_c.endTranscode(old));
+      await _player.open(Media(_c.streamUrl(item.id, info), start: at));
+      _externalSubs = _externalFor(item.id, info);
+      // the subtitle from the old stream (its link carries the old session), again from the new one
+      final again = _externalSubs.where((e) => sub.uri && e.language == sub.language && e.title == sub.title).firstOrNull;
+      if (again != null) await _player.setSubtitleTrack(again);
+      if (!mounted) return;
+      setState(() {
+        _info = info;
+        _webAudio = audio;
+      });
+    } catch (e) {
+      if (mounted) toast(context, 'Could not switch: $e');
     }
   }
 
@@ -529,7 +591,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
       setState(() => _askStillWatching = true);
       return;
     }
-    setState(() => _countdown = seconds);
+    setState(() {
+      _countdown = seconds;
+      _cardOnWatch = false;
+    });
     _countdownTimer?.cancel();
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) return t.cancel();
@@ -687,7 +752,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     if (seg != null) return () => _player.seek(seg.end);
     final scene = _sceneSkip;
     if (scene != null) return () => _player.seek(scene.to);
+    final credits = _creditsSkip;
+    if (credits != null) return () => _player.seek(credits);
     if (_askStillWatching) return _playNext;
+    if (_creditsCard && _cardOnWatch) return _watchCredits;
     if (_nearEnd || _countdown != null) return _playNext;
     return null;
   }
@@ -773,9 +841,34 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     if (_next == null || d == Duration.zero) return false;
     // A film's bonus scenes come before what's next: the countdown waits until the last is over.
     if (_scenes case final s?) return p >= s.scenes.last.end;
-    final outro = _segments.where((s) => s.type == 'Outro').firstOrNull;
-    if (outro != null) return p >= outro.start;
-    return d - p < const Duration(seconds: 45);
+    final outros = _segments.where((s) => s.type == 'Outro').toList();
+    if (outros.isEmpty) return d - p < const Duration(seconds: 45);
+    // Only credits that run to the end: when a scene follows them, the
+    // next episode waits until it's over (the short countdown after the end).
+    final last = outros.where((s) => s.end >= d - const Duration(seconds: 5)).firstOrNull;
+    return last != null && p >= last.start;
+  }
+
+  /// Credits with a scene after them: "Skip Credits" goes to the scene (where the credits end).
+  Duration? get _creditsSkip {
+    final d = _player.state.duration, p = _player.state.position;
+    if (d == Duration.zero) return null;
+    for (final s in _segments) {
+      if (s.type == 'Outro' && s.end < d - const Duration(seconds: 5) && p >= s.start && p < s.end - const Duration(seconds: 2)) return s.end;
+    }
+    return null;
+  }
+
+  /// The corner card over the credits, counting down to the next episode.
+  bool get _creditsCard => _countdown != null && _next != null && !Pip.active.value && _player.state.completed == false && _nearEnd;
+
+  /// TV: Left/Right pick the credits card's button (the arrows seek otherwise).
+  KeyEventResult _onOverlayKey(KeyEvent e) {
+    if (!_creditsCard) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    if (k != LogicalKeyboardKey.arrowLeft && k != LogicalKeyboardKey.arrowRight) return KeyEventResult.ignored;
+    setState(() => _cardOnWatch = k == LogicalKeyboardKey.arrowLeft);
+    return KeyEventResult.handled;
   }
 
   @override
@@ -877,6 +970,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
                           desktop: _desktop && !Device.isTv,
                           tv: Device.isTv,
                           onOverlayAction: _overlayAction,
+                          onOverlayKey: _onOverlayKey,
                           fullscreen: _fullscreen,
                           onFullscreen: _desktop ? _toggleFullscreen : null,
                           enabled: !Pip.active.value,
@@ -915,6 +1009,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
                               onTap: () => _player.seek(_activeSegment!.end),
                             ),
                           ),
+                        if (_creditsSkip != null && _activeSegment == null && !Pip.active.value)
+                          Positioned(
+                            right: 40,
+                            bottom: _desktop ? 110 : 130,
+                            child: _OverlayButton(label: 'Skip Credits', onTap: () => _player.seek(_creditsSkip!)),
+                          ),
                         if (_sceneSkip != null && !Pip.active.value)
                           Positioned(
                             right: 40,
@@ -933,11 +1033,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
                             ),
                           ),
                         // Over the credits: a small card in the corner, the credits keep playing.
-                        if (_countdown != null && _next != null && !Pip.active.value && _player.state.completed == false && _nearEnd)
+                        if (_creditsCard)
                           Positioned(
                             right: 40,
                             bottom: _desktop ? 110 : 130,
-                            child: _CreditsCard(next: _next!, seconds: _countdown!, onPlay: _playNext, onWatchCredits: _watchCredits),
+                            child: _CreditsCard(
+                              next: _next!,
+                              seconds: _countdown!,
+                              onPlay: _playNext,
+                              onWatchCredits: _watchCredits,
+                              tv: Device.isTv,
+                              watchSelected: _cardOnWatch,
+                            ),
                           )
                         else if (_countdown != null && _next != null && !Pip.active.value)
                           _NextUpCard(next: _next!, seconds: _countdown!, onPlay: _playNext, onCancel: _leave),
@@ -1009,6 +1116,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
         player: _player,
         external: _externalSubs,
         aid: aid,
+        // a transcode: the file's audio tracks (the stream has one), another one is a new stream
+        serverAudio: (_info?.isTranscode ?? false) ? _info!.streams.where((s) => s.type == 'Audio').toList() : null,
+        serverAudioPlaying: _webAudio ?? _info?.defaultAudio,
+        onServerAudio: (a) => _reopenAudio(a.index),
         // A show remembers its languages for the next episodes, on every device.
         onChoice: switch (_item?.seriesId) {
           final sid? => (audio, subtitle) => _c.saveShowTrack(sid, audio: audio, subtitle: subtitle).catchError((_) {}),
@@ -1114,7 +1225,15 @@ class _CreditsCard extends StatelessWidget {
   final Item next;
   final int seconds;
   final VoidCallback onPlay, onWatchCredits;
-  const _CreditsCard({required this.next, required this.seconds, required this.onPlay, required this.onWatchCredits});
+  final bool tv, watchSelected; // TV: the remote moves between the buttons with Left/Right, OK presses
+  const _CreditsCard({
+    required this.next,
+    required this.seconds,
+    required this.onPlay,
+    required this.onWatchCredits,
+    this.tv = false,
+    this.watchSelected = false,
+  });
   @override
   Widget build(BuildContext context) => Container(
     width: 340,
@@ -1163,17 +1282,31 @@ class _CreditsCard extends StatelessWidget {
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 10),
-        Row(
-          children: [
-            TextButton(onPressed: onWatchCredits, child: const Text('Watch credits')),
-            const Spacer(),
-            FilledButton.icon(
-              onPressed: onPlay,
-              style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: const Text('Play now'),
-            ),
-          ],
+        // On a TV the remote doesn't focus these (OK presses the one that's lit, Left/Right switch).
+        ExcludeFocus(
+          excluding: tv,
+          child: Row(
+            children: [
+              TextButton(
+                onPressed: onWatchCredits,
+                style: tv && watchSelected
+                    ? TextButton.styleFrom(side: const BorderSide(color: Hy.orange, width: 3), foregroundColor: Colors.white)
+                    : null,
+                child: const Text('Watch credits'),
+              ),
+              const Spacer(),
+              FilledButton.icon(
+                onPressed: onPlay,
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black,
+                  side: tv && !watchSelected ? const BorderSide(color: Hy.orange, width: 3) : null,
+                ),
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('Play now'),
+              ),
+            ],
+          ),
         ),
       ],
     ),
@@ -1429,7 +1562,13 @@ class TracksSheet extends StatelessWidget {
 
   /// Called with the language picked (subtitle "off" for none).
   final void Function(String? audio, String? subtitle)? onChoice;
-  const TracksSheet({super.key, required this.player, required this.external, this.aid, this.onChoice});
+
+  /// A transcode: the file's audio tracks instead of the stream's one, and what picking one does.
+  final List<MediaStream>? serverAudio;
+  final int? serverAudioPlaying;
+  final void Function(MediaStream)? onServerAudio;
+  const TracksSheet(
+      {super.key, required this.player, required this.external, this.aid, this.onChoice, this.serverAudio, this.serverAudioPlaying, this.onServerAudio});
 
   static String _name(String? title, String? lang, String id) {
     final parts = [if (lang != null && lang.isNotEmpty) lang.toUpperCase(), if (title != null && title.isNotEmpty) title];
@@ -1446,7 +1585,7 @@ class TracksSheet extends StatelessWidget {
       builder: (context, snap) {
         final tracks = player.state.tracks;
         final cur = snap.data ?? player.state.track;
-        final audio = tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').toList();
+        final audio = tracks.audio.where((t) => t.id != 'auto' && t.id != 'no' && !cantDecode(t.codec)).toList();
         // "auto" means mpv picked one itself; which one is in its own `aid`.
         final playing = cur.audio.id == 'auto' ? aid : cur.audio.id;
         final subs = tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').toList();
@@ -1468,11 +1607,19 @@ class TracksSheet extends StatelessWidget {
               padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Text('Audio', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
             ),
-            for (final a in audio)
-              option(_name(a.title, a.language, a.id), playing == a.id, () {
-                player.setAudioTrack(a);
-                if ((a.language ?? '').isNotEmpty) onChoice?.call(a.language, null);
-              }),
+            if (serverAudio case final server?)
+              for (final a in server)
+                option(_name(a.title, a.language, '${a.index}'), serverAudioPlaying == a.index, () {
+                  onServerAudio?.call(a);
+                  if ((a.language ?? '').isNotEmpty) onChoice?.call(a.language, null);
+                  Navigator.of(context).maybePop();
+                })
+            else
+              for (final a in audio)
+                option(_name(a.title, a.language, a.id), playing == a.id, () {
+                  player.setAudioTrack(a);
+                  if ((a.language ?? '').isNotEmpty) onChoice?.call(a.language, null);
+                }),
           ],
         );
         final subCol = Column(
@@ -1697,10 +1844,16 @@ Future<void> ensureAudio(Player p, String lang) async {
         .timeout(const Duration(seconds: 20));
     // Give mpv its own go at choosing first.
     await Future<void>.delayed(const Duration(milliseconds: 500));
-    if (p.state.track.audio.id != 'auto' && p.state.track.audio.id != 'no') return;
-    if (await currentAid(p) != 'no') return;
-    final pick = tracks.where((a) => langMatches(a.language, lang)).firstOrNull ?? tracks.first;
-    debugPrint('no audio track selected, picking ${pick.id} (${pick.language})');
+    final chosen = p.state.track.audio.id;
+    final aid = chosen == 'auto' || chosen == 'no' ? await currentAid(p) : chosen;
+    if (aid != 'no' && !tracks.any((a) => a.id == aid && cantDecode(a.codec))) return;
+    // mpv also ends up with no track when it can't decode the one it took: not that one again.
+    final play = pickAudio([
+      for (final a in tracks) (codec: a.codec, language: a.language, title: a.title, channels: a.audiochannels ?? a.channelscount ?? 0, isDefault: a.isDefault ?? false),
+    ], (l) => langMatches(l, lang))?.play;
+    if (play == null) return;
+    final pick = tracks[play];
+    debugPrint('no audio playing, picking ${pick.id} (${pick.language}, ${pick.codec})');
     await p.setAudioTrack(pick);
   } catch (_) {}
 }

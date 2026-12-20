@@ -33,6 +33,10 @@ class PlayerControls extends StatefulWidget {
   /// What OK does on a TV while the controls are hidden and a "Skip Intro" or
   /// "Next Episode" button is on screen.
   final VoidCallback? onOverlayAction;
+
+  /// Remote keys while an overlay is on screen and the controls are hidden (the credits card
+  /// takes Left/Right to choose its button); `handled` keeps them from seeking.
+  final KeyEventResult Function(KeyEvent e)? onOverlayKey;
   final bool fullscreen;
   final VoidCallback? onFullscreen;
 
@@ -59,6 +63,7 @@ class PlayerControls extends StatefulWidget {
     this.desktop = false,
     this.tv = false,
     this.onOverlayAction,
+    this.onOverlayKey,
     this.fullscreen = false,
     this.onFullscreen,
     this.preview,
@@ -211,6 +216,7 @@ class PlayerControlsState extends State<PlayerControls> with TickerProviderState
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
     // Keys from a focused button bubble up here too: leave those to normal navigation.
     if (e is KeyUpEvent || !node.hasPrimaryFocus) return KeyEventResult.ignored;
+    if (!_visible && widget.onOverlayKey?.call(e) == KeyEventResult.handled) return KeyEventResult.handled;
     final k = e.logicalKey;
     if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.gameButtonA) {
       if (e is KeyRepeatEvent) return KeyEventResult.handled;

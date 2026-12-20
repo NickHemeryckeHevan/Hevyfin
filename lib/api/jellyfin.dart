@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import '../state/device.dart';
 import '../host.dart';
 
-const appVersion = '0.9.16';
+const appVersion = '1.1.0';
 
 class JellyfinException implements Exception {
   final String message;
@@ -1005,7 +1005,9 @@ class JellyfinClient {
   Future<PlaybackInfo> _playbackInfo(String id, {int? maxBitrate, int? audioIndex, int? subtitleIndex, bool transcode = false}) async {
     final json = await post(
       '/Items/$id/PlaybackInfo',
-      query: {'userId': userId},
+      // the tracks also as query parameters: the server took the body's AudioStreamIndex as unset for a transcode
+      // (English asked, the stream's URL still named the default, Japanese)
+      query: {'userId': userId, 'audioStreamIndex': ?audioIndex?.toString(), 'subtitleStreamIndex': ?subtitleIndex?.toString()},
       body: {
         'UserId': userId,
         'MaxStreamingBitrate': maxBitrate ?? 1000000000,
@@ -1014,8 +1016,12 @@ class JellyfinClient {
         'SubtitleStreamIndex': subtitleIndex ?? (Host.isWeb ? -1 : null),
         if (transcode) 'EnableDirectPlay': false,
         // A browser plays a file as it is or the server's HLS; never a remuxed file.
-        if (Host.isWeb) 'EnableDirectStream': false,
-        'DeviceProfile': Host.isWeb ? _browserProfile(maxBitrate) : _mpvProfile(maxBitrate),
+        if (Host.isWeb || transcode) 'EnableDirectStream': false,
+        'DeviceProfile': Host.isWeb
+            ? _browserProfile(maxBitrate)
+            : Device.isTv && (Device.decoders?.isNotEmpty ?? false)
+                ? hardwareProfile(Device.decoders!, maxBitrate)
+                : _mpvProfile(maxBitrate),
       },
     );
     final source = ((json['MediaSources'] as List).first as Map).cast<String, dynamic>();
@@ -1052,6 +1058,33 @@ class JellyfinClient {
       for (final f in ['pgssub', 'dvdsub', 'dvbsub']) {'Format': f, 'Method': 'Embed'},
     ],
   };
+
+  /// The TV: its player shows only what the hardware decodes (mediacodec_embed), so direct play only for the codecs,
+  /// bit depth and size of its hardware [decoders]; everything else (e.g. AV1 on a Chromecast with Google TV 4K, or
+  /// 10-bit H.264) comes as the server's transcode. The sound and the subtitles are mpv's, as in [_mpvProfile].
+  static Map<String, Object?> hardwareProfile(List<HwDecoder> decoders, int? maxBitrate) {
+    final base = _mpvProfile(maxBitrate);
+    return {
+      ...base,
+      'DirectPlayProfiles': maxBitrate == null
+          ? [
+              {'Type': 'Video', 'VideoCodec': [for (final d in decoders) d.codec].join(',')},
+            ]
+          : [],
+      'CodecProfiles': [
+        for (final d in decoders)
+          {
+            'Type': 'Video',
+            'Codec': d.codec,
+            'Conditions': [
+              if (!d.tenBit) {'Condition': 'LessThanEqual', 'Property': 'VideoBitDepth', 'Value': '8', 'IsRequired': false},
+              if (d.maxWidth > 0) {'Condition': 'LessThanEqual', 'Property': 'Width', 'Value': '${d.maxWidth}', 'IsRequired': false},
+              if (d.maxHeight > 0) {'Condition': 'LessThanEqual', 'Property': 'Height', 'Value': '${d.maxHeight}', 'IsRequired': false},
+            ],
+          },
+      ],
+    };
+  }
 
   /// What a browser plays itself (Chrome and Firefox alike): MP4 and WebM with H.264, VP9 or
   /// AV1, 8-bit. Everything else (MKV, HEVC, DTS, 10-bit H.264) comes as the server's HLS,
@@ -1161,5 +1194,12 @@ class PlaybackInfo {
   String get mediaSourceId => source['Id'] as String;
   bool get isTranscode => source['SupportsDirectPlay'] != true && source['SupportsDirectStream'] != true && source['TranscodingUrl'] != null;
   int? get defaultAudio => source['DefaultAudioStreamIndex'] as int?;
+
+  /// The audio track a transcode carries: its URL's AudioStreamIndex (null when the URL names none).
+  int? get transcodeAudio {
+    final url = source['TranscodingUrl'] as String?;
+    if (url == null) return null;
+    return int.tryParse(Uri.parse('http://x${url.startsWith('/') ? '' : '/'}$url').queryParameters['AudioStreamIndex'] ?? '');
+  }
   List<MediaStream> get streams => ((source['MediaStreams'] as List?) ?? const []).map((m) => MediaStream((m as Map).cast<String, dynamic>())).toList();
 }

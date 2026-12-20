@@ -10,6 +10,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.os.Build
 import android.speech.RecognizerIntent
 import android.view.WindowManager
@@ -72,6 +74,8 @@ class MainActivity : FlutterActivity() {
                 "isTv" -> result.success(packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK))
                 // Surround formats the TV or soundbar on HDMI takes as they are (passthrough).
                 "passthrough" -> result.success(passthrough())
+                // The video codecs this device decodes in hardware (the TV player shows only those frames).
+                "decoders" -> result.success(decoders())
                 // The TV screensaver keeps the screen on while it shows the library.
                 "keepScreenOn" -> {
                     if (call.arguments == true) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -156,6 +160,40 @@ class MainActivity : FlutterActivity() {
     }
 
     /// mpv's names for the compressed formats the HDMI output accepts, from its EDID.
+    /// Hardware video decoders: per codec (Jellyfin's names) whether one does 10-bit, and the largest size.
+    /// A software decoder (Google's own c2.android / OMX.google) is left out: the TV's hardware-only output
+    /// (mpv's mediacodec_embed) can't show what it decodes, so the picture would stay black.
+    private fun decoders(): List<Map<String, Any>> {
+        val mimes = mapOf(
+            "video/av01" to "av1", "video/hevc" to "hevc", "video/x-vnd.on2.vp9" to "vp9", "video/avc" to "h264",
+            "video/x-vnd.on2.vp8" to "vp8", "video/mpeg2" to "mpeg2video", "video/wvc1" to "vc1", "video/mp4v-es" to "mpeg4",
+        )
+        // CodecProfileLevel values of the 10-bit profiles (as constants they need newer SDKs)
+        val tenBit = mapOf(
+            "av1" to listOf(0x2, 0x1000, 0x2000), // AV1 Main10, Main10HDR10, Main10HDR10Plus
+            "hevc" to listOf(0x2, 0x1000, 0x2000), // HEVC Main10, Main10HDR10, Main10HDR10Plus
+            "vp9" to listOf(0x4, 0x8, 0x1000, 0x2000, 0x4000, 0x8000), // VP9 Profile 2 and 3 (and HDR)
+            "h264" to listOf(0x10), // AVC High10
+        )
+        val out = mutableMapOf<String, MutableMap<String, Any>>()
+        for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+            if (info.isEncoder) continue
+            val hardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isHardwareAccelerated && !info.isSoftwareOnly
+                else !(info.name.startsWith("OMX.google.") || info.name.startsWith("c2.android."))
+            if (!hardware) continue
+            for (type in info.supportedTypes) {
+                val codec = mimes[type.lowercase()] ?: continue
+                val caps = try { info.getCapabilitiesForType(type) } catch (e: IllegalArgumentException) { continue }
+                val v = caps.videoCapabilities ?: continue
+                val e = out.getOrPut(codec) { mutableMapOf("codec" to codec, "tenBit" to false, "maxWidth" to 0, "maxHeight" to 0) }
+                if (caps.profileLevels.any { it.profile in (tenBit[codec] ?: emptyList()) }) e["tenBit"] = true
+                e["maxWidth"] = maxOf(e["maxWidth"] as Int, v.supportedWidths.upper)
+                e["maxHeight"] = maxOf(e["maxHeight"] as Int, v.supportedHeights.upper)
+            }
+        }
+        return out.values.toList()
+    }
+
     private fun passthrough(): List<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return emptyList()
         val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
