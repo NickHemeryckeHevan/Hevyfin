@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../state/device.dart';
 import '../theme.dart';
 import 'widgets/common.dart';
 
@@ -216,6 +217,16 @@ class PlayerControlsState extends State<PlayerControls> with TickerProviderState
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
     // Keys from a focused button bubble up here too: leave those to normal navigation.
     if (e is KeyUpEvent || !node.hasPrimaryFocus) return KeyEventResult.ignored;
+    return drive(e);
+  }
+
+  /// Puts the remote back on the video, for when what had it is gone (a menu that closed) or
+  /// can't be seen any more.
+  void takeRemote() => _keys.requestFocus();
+
+  /// A remote key for the video itself: OK pauses or plays, left and right skip, up and down
+  /// bring up the buttons.
+  KeyEventResult drive(KeyEvent e) {
     if (!_visible && widget.onOverlayKey?.call(e) == KeyEventResult.handled) return KeyEventResult.handled;
     final k = e.logicalKey;
     if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.gameButtonA) {
@@ -250,6 +261,12 @@ class PlayerControlsState extends State<PlayerControls> with TickerProviderState
 
   /// Keys while a button has focus: Down (or Back, handled by the page) returns to the video.
   KeyEventResult _onButtonKey(FocusNode _, KeyEvent e) {
+    // The buttons have faded but one still has the remote: the press is for the video, never
+    // for a button nobody can see.
+    if (!_visible && e is! KeyUpEvent) {
+      _keys.requestFocus();
+      return drive(e);
+    }
     if (e is! KeyUpEvent) show();
     if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.arrowDown) {
       hide();
@@ -423,10 +440,14 @@ class PlayerControlsState extends State<PlayerControls> with TickerProviderState
                       top: pad.top + 6,
                       child: Row(
                         children: [
-                          IconButton(
-                            onPressed: widget.onBack,
-                            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 28),
-                          ),
+                          // (a remote has its own Back)
+                          if (tv)
+                            const SizedBox(width: 48)
+                          else
+                            IconButton(
+                              onPressed: widget.onBack,
+                              icon: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 28),
+                            ),
                           const SizedBox(width: 4),
                           // The desktop shows the title in the bottom bar instead.
                           if (desktop)
@@ -710,8 +731,15 @@ class _Action extends StatelessWidget {
   Widget build(BuildContext context) => TextButton.icon(
     focusNode: focusNode,
     onPressed: onTap,
-    style: TextButton.styleFrom(foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10)),
-    icon: Icon(icon, size: 24, color: strong || lit ? Hy.orange : Colors.white),
+    // Under a TV's remote the button is white: black words on it, not white ones.
+    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10)).copyWith(
+      foregroundColor: WidgetStateProperty.resolveWith((s) => Device.isTv && s.contains(WidgetState.focused) ? Colors.black : Colors.white),
+      iconColor: WidgetStateProperty.resolveWith(
+        (s) => strong || lit ? Hy.orange : (Device.isTv && s.contains(WidgetState.focused) ? Colors.black : Colors.white),
+      ),
+      iconSize: const WidgetStatePropertyAll(24),
+    ),
+    icon: Icon(icon),
     label: Text(label, style: TextStyle(fontWeight: strong ? FontWeight.w800 : FontWeight.w600, fontSize: 13.5)),
   );
 }

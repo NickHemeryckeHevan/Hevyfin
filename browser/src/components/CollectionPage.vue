@@ -9,6 +9,7 @@ import { useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import Pic from './Pic.vue'
 import PosterCard from './PosterCard.vue'
+import WideCard from './WideCard.vue'
 import CollectionList from './CollectionList.vue'
 import Elsewhere from './Elsewhere.vue'
 import * as jf from '../api/jellyfin.js'
@@ -79,6 +80,9 @@ const ticker = setInterval(() => (tick.value >= 1 ? clearInterval(ticker) : (tic
 onBeforeUnmount(() => clearInterval(ticker))
 const up = (n) => Math.round(n * (1 - Math.pow(1 - tick.value, 3)))
 const paras = (t) => String(t || '').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
+
+/** A row of episodes opens on the one to watch next. */
+const vFrom = { mounted: (el, { value }) => value > 0 && (el.scrollLeft = el.children[value].offsetLeft - el.children[0].offsetLeft) }
 </script>
 
 <template>
@@ -155,6 +159,21 @@ const paras = (t) => String(t || '').split(/\n\s*\n/).map((p) => p.trim()).filte
               <span v-if="jf.isPart(f) && f.title !== f.item.Name" class="sub">{{ f.title }}</span>
             </router-link>
           </div>
+        </section>
+
+        <!-- Every arc a row of its own, its episodes side by side -->
+        <section v-else-if="x.type === 'groups' && x.style === 'episodes' && s.spread">
+          <div v-if="x.title" class="uhead"><i /><h2>{{ x.title }}</h2></div>
+          <template v-for="(f, i) in d.stops.filter(jf.isPart)" :key="i">
+            <div v-if="s.groups > 1 && f.group && f.group !== d.stops.filter(jf.isPart)[i - 1]?.group" class="chapter first"><b>{{ f.group.toUpperCase() }}</b></div>
+            <div class="arcrow">
+              <router-link :to="jf.stopRoute(f)">{{ f.title }}</router-link>
+              <span class="dim small">{{ f.parts.filter((e) => e.UserData?.Played).length }} of {{ f.parts.length }} watched</span>
+            </div>
+            <div v-from="jf.stopPlayed(f) ? 0 : f.parts.indexOf(jf.nextPart(f))" class="strip flush">
+              <WideCard v-for="e in f.parts" :key="e.Id" :item="e" :width="240" of-show :to="`/play/${e.Id}?in=${box.Id}`" />
+            </div>
+          </template>
         </section>
 
         <section v-else-if="x.type === 'groups' && chapters.length">
@@ -324,6 +343,10 @@ const paras = (t) => String(t || '').split(/\n\s*\n/).map((p) => p.trim()).filte
 .code.part { color: var(--accent); font-weight: 700; }
 .sub { color: var(--mute); font-size: 11px; max-width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chapter { display: flex; align-items: center; gap: 12px; margin: 6px var(--pad) 10px 0; }
+.chapter.first { margin-top: 26px; }
+.arcrow { display: flex; align-items: baseline; gap: 12px; margin: 14px var(--pad) 8px 0; }
+.arcrow a { font-size: 18px; font-weight: 800; }
+.arcrow a:hover { color: var(--accent); }
 .chapter b { color: var(--accent); letter-spacing: 2.5px; font-size: 13px; white-space: nowrap; }
 .cbar { flex: 1; height: 3px; background: rgba(255, 255, 255, .1); border-radius: 2px; overflow: hidden; }
 .cbar i { display: block; height: 100%; background: var(--accent, var(--orange)); }

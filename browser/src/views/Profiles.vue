@@ -5,21 +5,15 @@ import { ref } from 'vue'
 import Wordmark from '../components/Wordmark.vue'
 import Icon from '../components/Icon.vue'
 import { ask } from '../dialog.js'
-import { adding, choosing, pinMatches, profiles, removeProfile, say, session, setPin, switchTo } from '../state/session.js'
+import { adding, canGoBack, choosing, pinGiven, profiles, removeProfile, say, setPin, switchTo } from '../state/session.js'
 
 const COLORS = [['#ff8a1f', '#ff4d2e'], ['#4fc3f7', '#3a6ff7'], ['#66e3a1', '#1fa67a'], ['#f06bd0', '#9b5cf6'], ['#ffd54f', '#ff9f1c']]
 const manage = ref(false)
 const busy = ref(null)
 
-const askPin = (title) => ask({ title, value: '', ok: 'OK' })
-
 async function open(p) {
   if (manage.value) return edit(p)
-  if (p.pin) {
-    const pin = await askPin(`Enter ${p.name}'s PIN`)
-    if (pin === null) return
-    if (!pinMatches(p, pin)) return say('Wrong PIN')
-  }
+  if (!(await pinGiven(p, `Enter ${p.name}'s PIN`))) return
   busy.value = p.id
   try {
     await switchTo(p)
@@ -31,12 +25,8 @@ async function open(p) {
 
 async function edit(p) {
   // Changing or removing a PIN needs the current one.
-  if (p.pin) {
-    const old = await askPin('Current PIN')
-    if (old === null) return
-    if (!pinMatches(p, old)) return say('Wrong PIN')
-  }
-  const pin = await ask({ title: `${p.name}: PIN`, text: '4 digits to switch to this profile. Leave empty for none.', value: '', ok: 'Save' })
+  if (!(await pinGiven(p, 'Current PIN'))) return
+  const pin = await ask({ title: `${p.name}: PIN`, text: '4 digits to switch to this profile. Leave empty for none.', value: '', ok: 'Save', secret: true, empty: true })
   if (pin !== null) {
     if (pin && !/^\d{4}$/.test(pin)) return say('A PIN is 4 digits')
     setPin(p, pin)
@@ -45,6 +35,7 @@ async function edit(p) {
 }
 
 async function remove(p) {
+  if (!(await pinGiven(p, `Enter ${p.name}'s PIN to remove them`))) return
   if (await ask({ title: `Remove ${p.name} from this browser?`, text: 'They can sign in again any time.', ok: 'Remove', danger: true })) removeProfile(p)
 }
 </script>
@@ -70,7 +61,7 @@ async function remove(p) {
     </div>
     <div class="foot">
       <button class="btn ghost" @click="manage = !manage">{{ manage ? 'Done' : 'Manage profiles' }}</button>
-      <button v-if="session && !manage" class="btn flat" @click="choosing = false">Back</button>
+      <button v-if="canGoBack && !manage" class="btn flat" @click="choosing = false">Back</button>
     </div>
   </div>
 </template>

@@ -1,5 +1,5 @@
 """Now watching: who's streaming what, how, and from where."""
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, g, jsonify, request
 
 from .services import jellyfin
 
@@ -7,7 +7,13 @@ bp = Blueprint("watching", __name__)
 
 
 def J(method, path, **kw):
-    return jellyfin(method, path, session["token"], **kw)
+    return jellyfin(method, path, g.admin["token"], **kw)
+
+
+def _number(item):
+    """S01E02, or as much of it as Jellyfin knows (an unmatched file has neither)."""
+    s, e = item.get("ParentIndexNumber"), item.get("IndexNumber")
+    return ("" if s is None else f"S{s:02d}") + ("" if e is None else f"E{e:02d}") or None
 
 
 @bp.get("/api/sessions")
@@ -26,7 +32,7 @@ def sessions():
             dur = item.get("RunTimeTicks") or 0
             entry["playing"] = {
                 "title": item.get("Name"), "series": item.get("SeriesName"), "type": item.get("Type"),
-                "episode": f"S{item.get('ParentIndexNumber', 0):02d}E{item.get('IndexNumber', 0):02d}" if item.get("Type") == "Episode" else None,
+                "episode": _number(item) if item.get("Type") == "Episode" else None,
                 "itemId": item.get("Id"), "progress": round(100 * (ps.get("PositionTicks") or 0) / dur) if dur else None,
                 "paused": ps.get("IsPaused", False), "method": ps.get("PlayMethod"),
                 "transcode": t and {"video": t.get("VideoCodec"), "audio": t.get("AudioCodec"), "mbps": round((t.get("Bitrate") or 0) / 1e6, 1),

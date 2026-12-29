@@ -1,5 +1,5 @@
 <script setup>
-// Netflix's "Top 10": a huge outlined rank beside the poster.
+// "Top 10": a huge outlined rank beside the poster.
 import Pic from './Pic.vue'
 import * as jf from '../api/jellyfin.js'
 import { displayTitle } from '../lib/item.js'

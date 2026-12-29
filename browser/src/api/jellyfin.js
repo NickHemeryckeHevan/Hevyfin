@@ -22,9 +22,9 @@ export const onSignedOut = { fn: null }
 const FIELDS = 'Overview,Genres,ProviderIds,PrimaryImageAspectRatio,ChildCount,Taglines,MediaSourceCount,DateCreated,Width,Tags,ImageBlurHashes'
 const IMAGES = 'Primary,Backdrop,Logo,Thumb'
 
-function authHeader() {
+function authHeader(token) {
   let a = `MediaBrowser Client="Hevyfin", Device="Web", DeviceId="${auth.deviceId}", Version="${VERSION}"`
-  if (auth.token) a += `, Token="${auth.token}"`
+  if (token) a += `, Token="${token}"`
   return a
 }
 
@@ -37,9 +37,11 @@ export function url(path, query = {}) {
 // The same GET asked for twice at once is fetched once.
 const inflight = new Map()
 
-async function send(method, path, { query, body, timeout = 20000, keepalive = false } = {}) {
+/** [signIn]: asked as nobody, so a wrong password doesn't sign out whoever is signed in now. */
+async function send(method, path, { query, body, timeout = 20000, keepalive = false, signIn = false } = {}) {
   const target = url(path, query)
-  const key = method === 'GET' ? target : null
+  const token = signIn ? '' : auth.token
+  const key = method === 'GET' ? `${token} ${target}` : null
   if (key && inflight.has(key)) return inflight.get(key)
   const job = (async () => {
     const ctl = new AbortController()
@@ -47,13 +49,14 @@ async function send(method, path, { query, body, timeout = 20000, keepalive = fa
     try {
       const r = await fetch(target, {
         method,
-        headers: { Authorization: authHeader(), Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Authorization: authHeader(token), Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: ctl.signal,
         keepalive,
       })
       if (r.status === 401) {
-        if (auth.token) onSignedOut.fn?.()
+        // Only the sign-in this was asked with: a late answer mustn't sign out the next profile.
+        if (token && token === auth.token) onSignedOut.fn?.()
         throw new JellyfinError('Signed out by the server. Sign in again.', 401)
       }
       if (!r.ok) throw new JellyfinError(`Jellyfin error ${r.status}`, r.status)
@@ -78,23 +81,29 @@ export const post = (path, { query, body = {}, timeout, keepalive } = {}) => sen
 export const del = (path, query, keepalive = false) => send('DELETE', path, { query, keepalive })
 const list = (j) => (Array.isArray(j) ? j : j?.Items || [])
 
-// A few minutes' memory for what many pages ask for.
+// A few minutes' memory for what many pages ask for, each profile its own.
 const memo = new Map()
-async function remember(key, ms, load) {
+let memoRun = 0
+async function remember(what, ms, load) {
+  const key = `${auth.userId} ${what}`, mine = memoRun
   const hit = memo.get(key)
   if (hit && Date.now() - hit.at < ms) return hit.value
   const value = await load()
-  memo.set(key, { at: Date.now(), value })
+  // Forgotten while it loaded: it may be out of date already.
+  if (mine === memoRun) memo.set(key, { at: Date.now(), value })
   return value
 }
 /** After watching or changing lists: forget what may now be out of date. */
-export const forget = () => memo.clear()
+export const forget = () => {
+  memoRun++
+  memo.clear()
+}
 
 // ---- auth ----
 
 export async function login(username, password) {
   try {
-    const j = await send('POST', '/Users/AuthenticateByName', { body: { Username: username, Pw: password }, timeout: 10000 })
+    const j = await send('POST', '/Users/AuthenticateByName', { body: { Username: username, Pw: password }, timeout: 10000, signIn: true })
     return { userId: j.User.Id, userName: j.User.Name, token: j.AccessToken }
   } catch (e) {
     if (e.status === 401) throw new JellyfinError('Wrong username or password', 401)
@@ -254,7 +263,10 @@ export async function universeStops(box, films, { story = false } = {}) {
   const parts = {}
   const want = [...new Set(entries.filter((s) => s.series).flatMap((s) => s.ids || []))]
   if (want.length) {
-    const eps = list(await get('/Items', { userId: auth.userId, ids: want.join(','), fields: FIELDS }))
+    // A long anime's arcs are hundreds of episodes: in batches, or the address gets too long (414).
+    const batches = []
+    for (let i = 0; i < want.length; i += 100) batches.push(want.slice(i, i + 100))
+    const eps = (await Promise.all(batches.map((b) => get('/Items', { userId: auth.userId, ids: b.join(','), fields: FIELDS })))).flatMap(list)
     const ss = [...new Set(eps.map((e) => e.SeasonId).filter(Boolean))]
     const seasonItems = ss.length ? list(await get('/Items', { userId: auth.userId, ids: ss.join(',') })) : []
     for (const i of [...eps, ...seasonItems]) parts[i.Id] = i
@@ -289,6 +301,34 @@ export async function universeStops(box, films, { story = false } = {}) {
   return stops
 }
 
+/** Lower case, without accents or punctuation: "Crème brûlée" is found by "creme brulee". */
+export const plainText = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+/**
+ * Story arcs (a long anime's, listed by the universe job) whose show, chapter or name matches [q], in story order, and the
+ * shows they come from: search lists the arcs in those shows' place. An arc only knows its first episode here.
+ */
+export async function searchArcs(q) {
+  const words = plainText(q).split(' ').filter(Boolean), arcs = [], shows = new Set()
+  if (!words.length) return { arcs, shows }
+  for (const box of await collections()) {
+    let entries = []
+    try {
+      entries = JSON.parse(providerIds(box).hevyfinstory || '[]').filter((s) => s?.arc === true && s.ids?.length)
+    } catch {}
+    for (const s of entries) {
+      shows.add(s.series)
+      const text = plainText(`${s.show || ''} ${s.group || ''} ${s.title || ''}`)
+      if (!words.every((w) => text.includes(w))) continue
+      arcs.push(makeStop({ Id: s.series, Name: s.show || box.Name, Type: 'Series' }, {
+        parts: [{ Id: s.ids[0], Type: 'Episode', SeriesId: s.series }], art: s.art && typeof s.art.id === 'string' ? { id: s.art.id, tag: s.art.tag ?? null } : null,
+        title: s.title, code: String(s.code ?? ''), group: s.group, mini: true, box: box.Id,
+      }))
+    }
+  }
+  return { arcs, shows }
+}
+
 /** A stop on a universe's path; see the Flutter Stop class. */
 export function makeStop(it, { parts, season = null, art = null, title, code = null, group = null, date, mini = false, box = null, previously = null } = {}) {
   return {
@@ -302,7 +342,11 @@ export const stopPlayed = (s) => s.parts.every((p) => p.UserData?.Played)
 /** A season's or cut's first episode still to watch, else its first. */
 export const nextPart = (s) => s.parts.find((p) => !p.UserData?.Played) || s.parts[0]
 /** Where a tap goes: the title's page (a season or cut: its season), on the path it's from. */
-export const stopRoute = (s) => `/item/${isPart(s) ? s.parts[0].SeasonId || s.item.Id : s.item.Id}${s.box ? `?in=${s.box}` : ''}`
+/** A cut that is a mini series goes by its first episode: a season can hold several (an anime's arcs). */
+export const stopRoute = (s) => {
+  const id = !isPart(s) ? s.item.Id : s.mini && !s.season ? s.parts[0].Id : s.parts[0].SeasonId || s.item.Id
+  return `/item/${id}${s.box ? `?in=${s.box}` : ''}`
+}
 
 /**
  * [i] as a stop on the path of universe [boxId], opened from there: a film or show with its
@@ -312,9 +356,10 @@ export const stopRoute = (s) => `/item/${isPart(s) ? s.parts[0].SeasonId || s.it
 export async function onPath(i, boxId) {
   const box = await item(boxId)
   const stops = await universeStops(box, await collectionItems(boxId), { story: true })
-  const stop = stops.find((s) => (isSeason(i) ? s.mini && s.parts[0].SeasonId === i.Id : !isPart(s) && s.item.Id === i.Id))
+  const stop = stops.find((s) =>
+    isSeason(i) ? s.mini && s.parts[0].SeasonId === i.Id : isEpisode(i) ? s.mini && s.parts[0].Id === i.Id : !isPart(s) && s.item.Id === i.Id)
   if (!stop) return null
-  if (!isSeason(i)) return { ...i, PathStop: stop }
+  if (!isSeason(i) && !isEpisode(i)) return { ...i, PathStop: stop }
   const show = await item(stop.item.Id), first = stop.parts[0]
   return {
     ...show, PathStop: stop, PremiereDate: first.PremiereDate, ProductionYear: first.ProductionYear,
@@ -476,8 +521,11 @@ export const reportProgress = (id, info, secs, paused) => post('/Sessions/Playin
 
 /** [keepalive]: the page is closing, and the report still has to get there. */
 export async function reportStop(id, info, secs, keepalive = false) {
-  await post('/Sessions/Playing/Stopped', { body: progressBody(id, info, secs, false), keepalive })
-  await endTranscode(info, keepalive)
+  const stopped = () => post('/Sessions/Playing/Stopped', { body: progressBody(id, info, secs, false), keepalive })
+  // Nothing runs after a closing page's first await: both go out at once.
+  if (keepalive) return void (await Promise.all([stopped(), endTranscode(info, true)]))
+  await stopped()
+  await endTranscode(info)
 }
 
 /** Stop the server's transcode for a play session (also one never reported). */

@@ -10,18 +10,29 @@ abstract final class FreeTv {
   static DateTime _at = DateTime(2000);
   static Future<void>? _loading;
 
+  /// Whose channels these are: another profile may not see the same ones.
+  static String _user = '';
+
   static Future<void> load(JellyfinClient c, {bool force = false}) {
+    if (c.userId != _user) {
+      _user = c.userId;
+      channels = programs = const [];
+      _at = DateTime(2000);
+      _loading = null;
+      _streams.clear();
+    }
     if (!force && DateTime.now().difference(_at) < const Duration(minutes: 10)) return Future.value();
     return _loading ??= () async {
       try {
         final now = DateTime.now();
         final ch = await c.tvChannels();
         final pr = await c.tvPrograms(now.subtract(const Duration(hours: 1)), now.add(const Duration(hours: 14)));
+        if (c.userId != _user) return;
         channels = ch;
         programs = pr;
         _at = DateTime.now();
       } finally {
-        _loading = null;
+        if (c.userId == _user) _loading = null;
       }
     }();
   }

@@ -4,11 +4,12 @@ import { computed } from 'vue'
 import Pic from './Pic.vue'
 import Icon from './Icon.vue'
 import * as jf from '../api/jellyfin.js'
-import { displayTitle, episodeCode, isEpisode, progress } from '../lib/item.js'
+import { displayTitle, duration, episodeCode, isEpisode, played, progress } from '../lib/item.js'
 import { srcset } from '../lib/images.js'
 
-const props = defineProps({ item: Object, width: { type: Number, default: 300 }, to: String })
-const sub = computed(() => (isEpisode(props.item) ? `${episodeCode(props.item)}  ${props.item.Name}` : String(props.item.ProductionYear || '')))
+const props = defineProps({ item: Object, width: { type: Number, default: 300 }, to: String, ofShow: Boolean })
+// [ofShow]: in a row of one show's episodes, the episode's own name goes on top, with a tick once watched.
+const sub = computed(() => props.ofShow ? `${episodeCode(props.item)}  ·  ${duration(props.item.RunTimeTicks / 1e7)}` : (isEpisode(props.item) ? `${episodeCode(props.item)}  ${props.item.Name}` : String(props.item.ProductionYear || '')))
 const p = computed(() => progress(props.item))
 const hash = computed(() => jf.blurHash(props.item, isEpisode(props.item) ? 'Primary' : 'Backdrop'))
 </script>
@@ -17,9 +18,10 @@ const hash = computed(() => jf.blurHash(props.item, isEpisode(props.item) ? 'Pri
   <router-link :to="to || `/play/${item.Id}`" class="wide" :style="{ width: width + 'px' }">
     <Pic :src="jf.thumb(item, width)" :srcset="srcset((w) => jf.thumb(item, w), width)" :hash="hash" :fallback="displayTitle(item)" class="art">
       <span class="play"><Icon name="play" :size="24" /></span>
+      <span v-if="ofShow && played(item)" class="badge tick"><Icon name="check" :size="13" /></span>
       <div v-if="p" class="bar"><i :style="{ width: p * 100 + '%' }" /></div>
     </Pic>
-    <div class="t">{{ displayTitle(item) }}</div>
+    <div class="t">{{ ofShow ? item.Name : displayTitle(item) }}</div>
     <div v-if="sub" class="s">{{ sub }}</div>
   </router-link>
 </template>

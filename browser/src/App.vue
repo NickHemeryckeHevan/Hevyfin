@@ -19,6 +19,14 @@ addEventListener('keydown', (e) => {
   router.push('/search')
 })
 
+// A new profile or a change in what's watched: the pages load again. Not the player, which
+// reports what's watched itself and is on its way out by then.
+const page = computed(() => {
+  const who = session.value?.userId
+  if (route.meta.bare) return `player|${who}`
+  return `${revision.value}|${who}|${route.meta.stay ? route.path : route.fullPath.split('#')[0]}`
+})
+
 const gate = computed(() => {
   if (adding.value || (!session.value && !profiles.value.length)) return 'login'
   if (choosing.value || !session.value) return 'profiles'
@@ -31,8 +39,7 @@ const gate = computed(() => {
   <Profiles v-else-if="gate === 'profiles'" />
   <template v-else>
     <TopBar v-if="!route.meta.bare" />
-    <!-- A new profile or a change in what's watched: the pages load again. -->
-    <router-view :key="`${revision}|${session.userId}|${route.fullPath.split('#')[0]}`" />
+    <router-view :key="page" />
   </template>
   <Dialog />
   <div v-if="toast" class="toast" role="status">{{ toast }}</div>

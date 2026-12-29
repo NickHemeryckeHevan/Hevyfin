@@ -13,6 +13,16 @@ val keyProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+fun signingKey(name: String): String = keyProps.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: throw GradleException("android/key.properties: $name is missing (see docs/building.md, \"Updates and your signing key\")")
+
+/** The keystore: a full path, one starting with ~/, or one relative to android/ (or android/app/). */
+fun keystoreFile(): File {
+    val path = signingKey("storeFile").replaceFirst(Regex("^~(?=[/\\\\])"), Regex.escapeReplacement(System.getProperty("user.home")))
+    return listOf(rootProject.file(path), file(path)).firstOrNull { it.isFile }
+        ?: throw GradleException("android/key.properties: no keystore at ${rootProject.file(path)} (on Windows, write storeFile with forward slashes)")
+}
+
 android {
     namespace = "io.github.nickhemeryckehevan.hevyfin"
     compileSdk = flutter.compileSdkVersion
@@ -42,10 +52,10 @@ android {
     signingConfigs {
         if (keyProps.isNotEmpty()) {
             create("release") {
-                storeFile = file(keyProps.getProperty("storeFile"))
-                storePassword = keyProps.getProperty("storePassword")
-                keyAlias = keyProps.getProperty("keyAlias")
-                keyPassword = keyProps.getProperty("keyPassword")
+                storeFile = keystoreFile()
+                storePassword = signingKey("storePassword")
+                keyAlias = signingKey("keyAlias")
+                keyPassword = signingKey("keyPassword")
             }
         }
     }

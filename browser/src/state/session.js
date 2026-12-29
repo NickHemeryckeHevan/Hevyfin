@@ -1,10 +1,11 @@
 // Who's signed in, the profiles on this browser, and this browser's settings (port of
 // lib/state/app_state.dart). Kept in localStorage under "hevyfin.*"; the first start takes
 // over the Flutter web version's sign-ins ("flutter.*" on the same address).
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import * as jf from '../api/jellyfin.js'
 import * as seerr from '../api/seerr.js'
 import { sha256 } from '../lib/sha256.js'
+import { ask } from '../dialog.js'
 
 const KEY = 'hevyfin.'
 const read = (k, fallback) => {
@@ -38,6 +39,8 @@ export const profiles = ref([])
 /** "Who's watching?" is up / someone else is being signed in. */
 export const choosing = ref(false)
 export const adding = ref(false)
+/** The signed-in profile was opened here (its PIN, a password, or no lock), not just remembered. */
+const unlocked = ref(false)
 /** Ids in My List (Jellyfin favourites). */
 export const myList = reactive(new Set())
 /** Bumped when lists should reload (watched, My List, requests). */
@@ -97,7 +100,9 @@ export async function start() {
   profiles.value = read('profiles', [])
   jf.onSignedOut.fn = () => signOutHere()
   const s = read('session', null)
-  choosing.value = profiles.value.length > 1
+  // A locked profile asks its PIN after every reload, also when it's the only one.
+  choosing.value = profiles.value.length > 1 || profiles.value.some((p) => p.pin)
+  unlocked.value = !choosing.value
   if (s) {
     use(s)
     refreshMyList()
@@ -116,6 +121,7 @@ export async function login(username, password) {
   else profiles.value.push({ id: s.userId, name: s.userName, token: s.token })
   saveProfiles()
   use(s)
+  unlocked.value = true
   adding.value = choosing.value = false
   myList.clear()
   refreshMyList()
@@ -130,6 +136,18 @@ export const currentProfile = () => profiles.value.find((p) => p.id === session.
 export const hashPin = (userId, pin) => sha256(`hevyfin:${userId}:${pin}`)
 export const pinMatches = (p, pin) => !p.pin || p.pin === hashPin(p.id, pin)
 
+/** Asks [p]'s PIN, if it has one; true when it was right. */
+export async function pinGiven(p, title) {
+  if (!p.pin) return true
+  const pin = await ask({ title, value: '', secret: true })
+  if (pin === null) return false
+  if (!pinMatches(p, pin)) say('Wrong PIN')
+  return pinMatches(p, pin)
+}
+
+/** "Who's watching?" may be closed again: back to a profile that was open already and has no PIN. */
+export const canGoBack = computed(() => !!session.value && unlocked.value && !currentProfile()?.pin)
+
 export function setPin(p, pin) {
   const i = profiles.value.findIndex((x) => x.id === p.id)
   if (i < 0) return
@@ -140,8 +158,15 @@ export function setPin(p, pin) {
 
 /** Become [p]: their Continue watching, My List, requests and settings on the server. */
 export async function switchTo(p) {
+  // Still the same one: nothing to load again, and Seerr stays signed in.
+  if (p.id === session.value?.userId) {
+    unlocked.value = true
+    choosing.value = false
+    return
+  }
   await seerr.logout()
   use({ userId: p.id, userName: p.name, token: p.token })
+  unlocked.value = true
   choosing.value = false
   myList.clear()
   refreshMyList()
@@ -161,6 +186,7 @@ function signOutHere() {
   profiles.value = profiles.value.filter((p) => p.id !== uid)
   saveProfiles()
   use(null)
+  unlocked.value = false
   choosing.value = profiles.value.length > 0
   myList.clear()
 }
@@ -173,7 +199,9 @@ export async function logout() {
 
 export async function refreshMyList() {
   try {
+    const who = jf.auth.userId
     const items = await jf.items({ filters: 'IsFavorite', fields: 'Tags' })
+    if (who !== jf.auth.userId) return // someone else's by now
     myList.clear()
     items.forEach((i) => myList.add(i.Id))
   } catch {}

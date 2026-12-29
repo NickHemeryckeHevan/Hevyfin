@@ -6,7 +6,7 @@ import { isSeries, tmdbId } from '../lib/item.js'
 
 const props = defineProps({ item: Object })
 const r = ref({})
-if (seerr.seerrReady.value && tmdbId(props.item)) seerr.ratings(isSeries(props.item) ? 'tv' : 'movie', tmdbId(props.item)).then((x) => (r.value = x))
+seerr.whenReady(() => tmdbId(props.item) && seerr.ratings(isSeries(props.item) ? 'tv' : 'movie', tmdbId(props.item)).then((x) => (r.value = x)).catch(() => {}))
 </script>
 
 <template>

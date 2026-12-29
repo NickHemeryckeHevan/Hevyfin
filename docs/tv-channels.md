@@ -1,7 +1,7 @@
 # Cinema, TV channels and Free TV
 
-Hevyfin's **Live** tab (on Android TV / Google TV and in the Linux and Android apps) has three
-kinds of "on the clock" viewing:
+Hevyfin's **Live** tab has three kinds of "on the clock" viewing. It's part of the TV app (Android TV,
+Google TV); the phone, computer and browser versions don't have it.
 
 | What | Where it comes from | What you need on the server |
 |---|---|---|
@@ -65,14 +65,15 @@ trailer from TMDb instead. Only use trailers you're allowed to download and keep
 
 | # | Name | Plays |
 |---|---|---|
-| 1 | Movie Night | mostly movies, with series between them |
-| 2 | Hevyfin Mix | mostly series, now and then a movie |
+| 1 | Movie Night | episodes of all your series, and some evenings a late movie |
+| 2 | Hevyfin Mix | the same, in another order |
 | 3 | Cartoons / After Hours | animated, age 12 and under, 08:00–20:00; after 20:00 it becomes **After Hours**: shows rated 14+ |
 | 4 | LOL TV | only series tagged `lol-tv`, often two or three episodes back to back |
 
 A channel day runs 06:00 to 06:00, like a broadcaster's. Random episodes of every series are
-mixed together. Movies are rare: at most one an evening, between 20:00 and midnight, and only
-badly rated ones (the "late movie"). A title never plays on two channels at once.
+mixed together. Movies are rare on every channel, Movie Night included: about three evenings in
+ten, at most one, between 20:00 and midnight, and only badly rated ones (the "late movie"; good
+movies are for the Cinema). LOL TV never shows one. A title never plays on two channels at once.
 
 Between programmes there's a short **break**: the channel's ident, now and then a trailer
 (when you have any), and an "Up next" card, so the next programme starts on a 5-minute mark.
@@ -90,14 +91,21 @@ The channels are defined in code, so you change them and build the app yourself
 - **The list**: `channels` in `lib/state/live.dart`:
   ```dart
   const channels = [
-    Channel(1, 'Movie Night', .6),        // number, name, share of movies (the rest is episodes)
+    Channel(1, 'Movie Night', .6),        // number, name, share of movies (not used, see below)
     Channel(2, 'Hevyfin Mix', .3),
     Channel(3, 'Cartoons', .4),           // channel 3 is split by day and night (Channel.split)
     Channel(4, 'LOL TV', 0, sitcoms: true),
   ];
   ```
-  Add `Channel(5, 'Westerns', .5)` and it gets its own schedule. Free TV channels keep the
-  numbers Jellyfin gives them, so start those after your house channels.
+  Add `Channel(5, 'Westerns', 0)` and it gets its own schedule. On its own it plays the same mix as
+  channels 1 and 2: what makes it a western channel is a rule in `channelDays()`, below. Free TV
+  channels keep the numbers Jellyfin gives them, so start those after your house channels.
+- **How many movies**: the third number does nothing at the moment. How often the late movie comes
+  is `movieChance` in the same file (0 to 1, for all channels), and which ones may play is
+  decided in `channelDays()` (`poorlyRated`).
+- **After any change to the channels or their rules**, raise `_chKey` in
+  `lib/state/live_store.dart` (`'ch3'` → `'ch4'`, and so on). Each device keeps the schedules it has
+  already made for today and tomorrow, and only makes new ones when this changes.
 - **What a channel may play**: `channelDays()` in the same file. `fits()` holds the
   day/night rule of the split channel, and `sitcom()` in `lib/state/live_store.dart` picks the
   `lol-tv` series. Filter on genre, rating (`Title.age`), `animated`, or your own tag, the same way.
@@ -110,7 +118,7 @@ The channels are defined in code, so you change them and build the app yourself
 
 Please don't name channels after real broadcasters or copy their logos.
 
-## Free TV (channel 5 and up)
+## Free TV (after the house channels)
 
 Free TV is Jellyfin's own **Live TV**. Whatever channels your Jellyfin server has show up after
 the house channels, with the guide.
@@ -122,7 +130,8 @@ the house channels, with the guide.
    #EXTINF:-1 tvg-id="example.news" tvg-chno="5" tvg-logo="https://example.org/logo.png",Example News
    https://example.org/live/news/master.m3u8
    ```
-   `tvg-chno` is the channel number Hevyfin shows. Start at 5, after the house channels.
+   `tvg-chno` is the channel number Hevyfin shows. Start after the house channels: at 5, or
+   higher if you added your own.
 2. In Jellyfin: Dashboard → Live TV → **Tuner devices** → add **M3U Tuner** with the
    playlist's file or URL.
 3. Add a **TV guide data provider** → **XMLTV** with a guide whose channel ids match the

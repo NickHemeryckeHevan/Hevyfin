@@ -23,11 +23,12 @@ const wanted = computed(() => {
   return out.sort((a, b) => (a.date?.getTime() ?? 9e15) - (b.date?.getTime() ?? 9e15))
 })
 
-if (seerr.seerrReady.value && wanted.value.length) {
+seerr.whenReady(() => {
+  if (!wanted.value.length) return
   Promise.all(wanted.value.slice(0, 30).map((w) => seerr.details(w.kind, w.id).then((m) => ({ m, date: w.date })).catch(() => null))).then(
     (l) => (list.value = l.filter(Boolean)),
   )
-}
+})
 
 /** Requested, downloading, or being fetched by Sonarr/Radarr (tagged coming:<kind>:<tmdb>). */
 const onItsWay = (m) =>

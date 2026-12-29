@@ -17,7 +17,7 @@ config file (see examples/universes.example.json and docs/custom-collections.md)
      shows it with a Release / Story order switch; other Jellyfin apps show release order;
   4. writes the timeline's stops into the collection (provider id "HevyfinStory"). A stop is a
      film, a series, one season of it or a hand-picked cut of episodes, so a series can be
-     spread over the story. Titles listed under "drop" are taken out of the collection;
+     spread over the story, or shown by story arc ("arc": true). Titles listed under "drop" are taken out of the collection;
   5. writes each film's measured credits scenes (provider id "HevyfinScenes"), if the config
      has them (see credits-scenes.py).
 
@@ -123,13 +123,17 @@ def _entry(e, where, u):
             if not (isinstance(eps, list) and eps and all(isinstance(p, list) and len(p) == 2 and all(isinstance(v, int) for v in p) for p in eps)):
                 raise ConfigError(f'{where}: "episodes" must be a list of [season, episode] pairs')
             part = {"episodes": [tuple(p) for p in eps]}
+        if "arc" in e:
+            if not isinstance(e["arc"], bool) or "episodes" not in e:
+                raise ConfigError(f'{where}: "arc" is true or false, on an entry with "episodes"')
+            part["arc"] = e["arc"]
         for k in ("stop_title", "art", "group"):
             if k in e:
                 part["title" if k == "stop_title" else k] = e[k]
     elif "group" in e:
         u.groups.setdefault(e["group"], set()).add((kind, tmdb))
-    elif "stop_title" in e or "art" in e:
-        raise ConfigError(f'{where}: "stop_title"/"art" are for a season or a cut of episodes')
+    elif "stop_title" in e or "art" in e or "arc" in e:
+        raise ConfigError(f'{where}: "stop_title"/"art"/"arc" are for a season or a cut of episodes')
     if "previously" in e:
         u.previously[(part or {}).get("title") or title] = e["previously"]
     return kind, tmdb, title, part
@@ -152,6 +156,8 @@ def _universe(c, where):
     if not isinstance(groups, dict):
         raise ConfigError(f'{where}: "groups" must map a chapter name to a list of titles')
     for g, xs in groups.items():
+        if g.startswith("_"):
+            continue
         u.groups.setdefault(g, set()).update(_refs(xs, f"{where}, groups[{g!r}]"))
     if not isinstance(c.get("story", []), list):
         raise ConfigError(f'{where}: "story" must be a list')
@@ -234,16 +240,29 @@ def wikidata(qid):
             if k not in out or (d and d < (out[k][1] or "9")):
                 out[k] = (b["itemLabel"]["value"], d)
         found = [(k[0], k[1], v[0], v[1]) for k, v in out.items()]
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        with open(cache, "w") as f:
-            json.dump(found, f)
-        return found
     except Exception as e:
         print(f"wikidata unreachable ({e}); using the last list")
         try:
             return [tuple(x) for x in json.load(open(cache))]
         except Exception:
             return []
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(cache, "w") as f:
+            json.dump(found, f)
+    except OSError as e:
+        print(f"couldn't keep Wikidata's list ({e}); set CACHE_DIR")
+    return found
+
+
+def wikidata_all(qids):
+    """The lists of several Wikidata items as one: a title on more than one counts once, with
+    its earliest date."""
+    out = {}
+    for kind, tmdb, title, d in (x for q in qids for x in wikidata(q)):
+        old = out.get((kind, tmdb))
+        out[(kind, tmdb)] = (old[0], min(filter(None, (old[1], d)), default="")) if old else (title, d)
+    return [(k, i, t, d) for (k, i), (t, d) in out.items()]
 
 
 # ---- Jellyfin ----
@@ -294,12 +313,20 @@ def code(part):
     """How a part of a series is labelled under its stop: "Season 2", "S1 · E16–17"."""
     if "season" in part:
         return f"Season {part['season']}"
-    eps = part["episodes"]
-    if len({s for s, _ in eps}) > 1:
-        return ", ".join(f"S{s}E{e}" for s, e in eps)
-    n = [e for _, e in eps]
-    run = n == list(range(n[0], n[-1] + 1))
-    return f"S{eps[0][0]} · " + (f"E{n[0]}" if len(n) == 1 else f"E{n[0]}–{n[-1]}" if run else ", ".join(f"E{e}" for e in n))
+    eps, runs = part["episodes"], []  # runs: [season, first, last]
+    for s, e in eps:
+        if runs and runs[-1][0] == s and runs[-1][2] == e - 1:
+            runs[-1][2] = e
+        else:
+            runs.append([s, e, e])
+    if len(runs) > 4:  # an arc with a lot left out: a long list says less than where it runs
+        (s, e), (s2, e2) = eps[0], eps[-1]
+        return f"S{s} · E{e}–" + (f"{e2}" if s == s2 else f"S{s2} · E{e2}") + f" ({len(eps)} episodes)"
+    out, season = [], None
+    for s, a, b in runs:
+        out.append((f"S{s} · " if s != season else "") + (f"E{a}" if a == b else f"E{a}–{b}"))
+        season = s
+    return ", ".join(out)
 
 
 def getting():
@@ -314,10 +341,12 @@ def getting():
         try:
             r = urllib.request.Request(f"{url.rstrip('/')}/api/v3/{'series' if app == 'sonarr' else 'movie'}", headers={"X-Api-Key": k})
             for x in json.load(urllib.request.urlopen(r, timeout=60)):
-                if app == "radarr" and x["monitored"] and not x["hasFile"]:
+                if not x.get("tmdbId"):  # an older Sonarr, or a title without one
+                    continue
+                if app == "radarr" and x.get("monitored") and not x.get("hasFile"):
                     out.add(("movie", x["tmdbId"]))
                 st = x.get("statistics") or {}
-                if app == "sonarr" and x["monitored"] and st.get("episodeCount", 0) > st.get("episodeFileCount", 0):
+                if app == "sonarr" and x.get("monitored") and st.get("episodeCount", 0) > st.get("episodeFileCount", 0):
                     out.add(("tv", x["tmdbId"]))
         except Exception as e:
             print(f"{app} unreachable ({e}); nothing marked as coming from it")
@@ -329,7 +358,7 @@ def sync(u, uid, lib, coming=frozenset()):
     story = list(u.story)
     # The full list in story order: the story list first, then anything newer Wikidata knows about.
     known = {(k, i) for k, i, _, _ in story}
-    wd = [x for q in u.wikidata for x in wikidata(q)]
+    wd = wikidata_all(u.wikidata)
     extra = sorted(
         (x for x in wd if (x[0], x[1]) not in known | u.skip | u.drop and norm(x[2]) not in u.skip_titles),
         key=lambda x: x[3] or "9999",
@@ -365,7 +394,9 @@ def sync(u, uid, lib, coming=frozenset()):
                 continue
             stop = {"kind": "cut" if want else "season", "ids": [e["Id"] for e in eps], "series": item["Id"],
                     "season": eps[0].get("ParentIndexNumber"), "title": part.get("title") or item["Name"], "code": code(part),
-                    "date": min((e.get("PremiereDate") or "")[:10] for e in eps)}
+                    "date": min((e["PremiereDate"][:10] for e in eps if e.get("PremiereDate")), default="")}
+            if part.get("arc"):  # a story arc: Hevyfin's search finds it by its own name, in the show's place
+                stop |= {"arc": True, "show": item["Name"]}
             if part.get("art") and (poster := art(part["art"], eps[0], uid)):
                 stop["art"] = poster
             if tmdb in u.mini:
@@ -477,7 +508,8 @@ class Log:
 def check(universes):
     for u in universes:
         parts = sum(1 for e in u.story if e[3])
-        print(f"{u.name}: {len(u.story)} story entries ({parts} seasons or cuts), {len(u.groups)} chapters, "
+        arcs = sum(1 for e in u.story if e[3] and e[3].get("arc"))
+        print(f"{u.name}: {len(u.story)} story entries ({parts} seasons or cuts, {arcs} of them arcs), {len(u.groups)} chapters, "
               f"wikidata {', '.join(u.wikidata) or 'none'}, {len(u.previously)} recaps, {len(u.scenes)} with credits scenes")
     print(f"config OK; cut posters are read from {ART_DIR}")
 

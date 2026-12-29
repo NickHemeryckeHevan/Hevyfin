@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -13,6 +12,7 @@ import '../state/device.dart';
 import '../state/live_store.dart';
 import '../theme.dart';
 import 'pages/live_player.dart';
+import 'tv_focus.dart';
 import 'widgets/common.dart';
 import 'widgets/together.dart';
 import '../host.dart';
@@ -106,8 +106,12 @@ class _AppShellState extends State<AppShell> {
     if (Device.isTv) return _TvShell(path: path, child: widget.child);
     if (path != _lastPath) {
       _lastPath = path;
-      _solid.value = false;
-      _chips.value = true;
+      // After this frame: the bars listen to these, and are being built right now.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _solid.value = false;
+        _chips.value = true;
+      });
     }
     final narrow = isNarrow(context);
     final offline = context.select<AppState, bool>((a) => a.offline);
@@ -130,26 +134,48 @@ class _AppShellState extends State<AppShell> {
               left: 0,
               right: 0,
               bottom: 0,
-              child: Material(
-                color: Hy.danger,
-                child: InkWell(
-                  onTap: () => context.read<AppState>().retry(),
-                  child: const Padding(
-                    padding: EdgeInsets.all(8),
-                    child: Text(
-                      "Can't reach Jellyfin at home or over Tailscale. Tap to retry.",
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-              ),
+              child: const _OfflineBar(),
             ),
         ],
       ),
       bottomNavigationBar: narrow ? _BottomTabs(index: mIdx) : null,
     );
   }
+}
+
+/// Along the bottom while the server doesn't answer.
+class _OfflineBar extends StatefulWidget {
+  const _OfflineBar();
+  @override
+  State<_OfflineBar> createState() => _OfflineBarState();
+}
+
+class _OfflineBarState extends State<_OfflineBar> {
+  bool _focus = false, _busy = false;
+
+  Future<void> _retry() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    await context.read<AppState>().retry();
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: _focus && Device.isTv ? Colors.white : Hy.danger,
+    child: InkWell(
+      onTap: _retry,
+      onFocusChange: (v) => setState(() => _focus = v),
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Text(
+          _busy ? 'Trying again…' : "Can't reach your Jellyfin server. ${Device.isTv ? 'Press OK' : 'Tap'} to retry.",
+          textAlign: TextAlign.center,
+          style: TextStyle(fontWeight: FontWeight.w700, color: _focus && Device.isTv ? Colors.black : Colors.white),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Netflix mobile's bottom bar: icons that pop when chosen, over a frosted strip.
@@ -385,6 +411,7 @@ Future<void> showCategories(BuildContext context, {String? type}) {
               FutureBuilder<List<Genre>>(
                 future: c.genres(types: type == null ? const ['Movie', 'Series'] : [type]),
                 builder: (ctx, snap) {
+                  if (snap.hasError) return ErrorView('${snap.error}');
                   final genres = snap.data;
                   if (genres == null) return const Center(child: CircularProgressIndicator(color: Hy.orange));
                   final entries = [if (type == null) ('Home', null), for (final g in genres) (g.name, g.name)];
@@ -396,23 +423,14 @@ Future<void> showCategories(BuildContext context, {String? type}) {
                       return FadeIn(
                         delay: Duration(milliseconds: 15 * i.clamp(0, 20)),
                         from: const Offset(0, .3),
-                        child: InkWell(
+                        child: PickerLine(
+                          label,
+                          on: genre == null,
+                          autofocus: i == 0,
                           onTap: () {
                             Navigator.pop(ctx);
                             if (genre != null) router.push('/genre/${Uri.encodeComponent(genre)}${type == null ? '' : '?type=$type'}');
                           },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            child: Text(
-                              label,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 19,
-                                fontWeight: genre == null ? FontWeight.w800 : FontWeight.w500,
-                                color: genre == null ? Colors.white : Hy.textDim,
-                              ),
-                            ),
-                          ),
                         ),
                       );
                     },
@@ -868,7 +886,7 @@ class _TvShellState extends State<_TvShell> {
             Positioned.fill(
               left: _railNarrow,
               child: Actions(
-                actions: {DirectionalFocusIntent: _EdgeAction(TraversalDirection.left, _focusRail, rowsIn: _content)},
+                actions: {DirectionalFocusIntent: EdgeAction(TraversalDirection.left, _focusRail, rowsIn: _content)},
                 // Up/down leave text fields (search, settings), which otherwise keep them and
                 // trap the remote.
                 child: Shortcuts(
@@ -876,7 +894,12 @@ class _TvShellState extends State<_TvShell> {
                     SingleActivator(LogicalKeyboardKey.arrowDown): DirectionalFocusIntent(TraversalDirection.down, ignoreTextFields: false),
                     SingleActivator(LogicalKeyboardKey.arrowUp): DirectionalFocusIntent(TraversalDirection.up, ignoreTextFields: false),
                   },
-                  child: FocusScope(node: _content, child: widget.child),
+                  child: FocusScope(
+                    node: _content,
+                    child: context.select<AppState, bool>((a) => a.offline)
+                        ? Column(children: [Expanded(child: widget.child), const _OfflineBar()])
+                        : widget.child,
+                  ),
                 ),
               ),
             ),
@@ -899,7 +922,7 @@ class _TvShellState extends State<_TvShell> {
               top: 0,
               bottom: 0,
               child: Actions(
-                actions: {DirectionalFocusIntent: _EdgeAction(TraversalDirection.right, () => _focusFirst(_content))},
+                actions: {DirectionalFocusIntent: EdgeAction(TraversalDirection.right, () => _focusFirst(_content))},
                 child: FocusScope(
                   node: _rail,
                   child: AnimatedContainer(
@@ -907,11 +930,12 @@ class _TvShellState extends State<_TvShell> {
                     curve: Curves.easeOutCubic,
                     width: open ? _railWide : _railNarrow,
                     color: open ? Colors.transparent : const Color(0xE60A0A0A),
-                    padding: const EdgeInsets.symmetric(vertical: 28),
+                    // (seven pages and the profile have to fit a TV's 540)
+                    padding: const EdgeInsets.symmetric(vertical: 20),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Padding(padding: const EdgeInsets.only(left: 22, bottom: 30), child: open ? const Wordmark(size: 24) : const _Monogram()),
+                        Padding(padding: const EdgeInsets.only(left: 22, bottom: 14), child: open ? const Wordmark(size: 24) : const _Monogram()),
                         Expanded(
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -966,129 +990,6 @@ class _TvShellState extends State<_TvShell> {
         ),
       ),
     );
-  }
-}
-
-/// Arrow-key move that hands focus to the other area (menu ↔ page) when nothing is left
-/// in that direction inside the current one.
-class _EdgeAction extends Action<DirectionalFocusIntent> {
-  final TraversalDirection edge;
-  final VoidCallback onEdge;
-
-  /// Content area: left/right only move along the current row. Without this, running off
-  /// the end of a row jumps sideways to whatever is nearest, often in another row.
-  final FocusScopeNode? rowsIn;
-  _EdgeAction(this.edge, this.onEdge, {this.rowsIn});
-
-  @override
-  void invoke(DirectionalFocusIntent intent) {
-    final node = primaryFocus;
-    if (node == null) return;
-    final d = intent.direction;
-    final scope = rowsIn;
-    if (scope != null && (d == TraversalDirection.left || d == TraversalDirection.right)) {
-      final r = node.rect;
-      final inRow = scope.traversalDescendants.any((n) {
-        if (n == node || !n.canRequestFocus || n.skipTraversal || n is FocusScopeNode || n.context == null) return false;
-        final c = n.rect.center;
-        return c.dy > r.top && c.dy < r.bottom && (d == TraversalDirection.right ? c.dx > r.center.dx : c.dx < r.center.dx);
-      });
-      if (!inRow) {
-        if (d == edge) onEdge(); // the first tile: on to the menu
-        return; // the last tile: stay put
-      }
-    }
-    if (scope != null && (d == TraversalDirection.up || d == TraversalDirection.down)) {
-      _lineStep(scope, node, d == TraversalDirection.down);
-      return;
-    }
-    var moved = node.focusInDirection(d);
-    if (!moved && scope != null) moved = _intoLine(scope, node, d == TraversalDirection.right);
-    if (!moved && d == edge) onEdge();
-  }
-
-  /// Left/right to something sitting on the focused item's line but inside its box (the
-  /// watched button on an episode), which Flutter's own search doesn't count as beside it.
-  static bool _intoLine(FocusScopeNode scope, FocusNode cur, bool right) {
-    final r = cur.rect, route = cur.context == null ? null : ModalRoute.of(cur.context!);
-    final near = scope.traversalDescendants.where((n) {
-      if (identical(n, cur) || !n.canRequestFocus || n.skipTraversal || n is FocusScopeNode || n.context == null) return false;
-      if (route != null && ModalRoute.of(n.context!) != route) return false;
-      final c = n.rect.center;
-      return c.dy > r.top && c.dy < r.bottom && (right ? c.dx > r.center.dx : c.dx < r.center.dx);
-    }).toList()..sort((a, b) => (a.rect.center.dx - r.center.dx).abs().compareTo((b.rect.center.dx - r.center.dx).abs()));
-    if (near.isEmpty) return false;
-    near.first.requestFocus();
-    return true;
-  }
-
-  /// The page's own vertical scroll: the nearest vertical scrollable that can actually move
-  /// (a grid or list inside a page is often fixed and just part of the page).
-  static ScrollableState? _pageOf(BuildContext context) {
-    var s = Scrollable.maybeOf(context, axis: Axis.vertical);
-    while (s != null && s.position.hasContentDimensions && s.position.maxScrollExtent <= 0) {
-      final outer = Scrollable.maybeOf(s.context, axis: Axis.vertical);
-      if (outer == null) break;
-      s = outer;
-    }
-    return s;
-  }
-
-  /// Up/down: the nearest line of things above or below on screen and, in it, the one closest
-  /// to straight above or below; brought to the upper part of the screen. Flutter's own search
-  /// prefers anything in the same column however far down the page, and stops dead in rows
-  /// that are scrolled sideways.
-  static void _lineStep(FocusScopeNode scope, FocusNode cur, bool down) {
-    final area = scope.rect, at = cur.rect;
-    final pad = 40.0;
-    // Only the page in front: a title opened from Home has Home still underneath.
-    final route = cur.context == null ? null : ModalRoute.of(cur.context!);
-    final lines = <(FocusNode, Rect)>[];
-    for (final n in scope.traversalDescendants) {
-      if (identical(n, cur) || !n.canRequestFocus || n.skipTraversal || n is FocusScopeNode || n.context == null) continue;
-      if (n.ancestors.contains(cur) || cur.ancestors.contains(n)) continue;
-      if (route != null && ModalRoute.of(n.context!) != route) continue;
-      final r = n.rect;
-      if (r.isEmpty || r.right < area.left + pad || r.left > area.right - 8) continue; // scrolled away in a row
-      if (down ? r.top >= at.center.dy : r.bottom <= at.center.dy) lines.add((n, r));
-    }
-    final page = cur.context == null ? null : _pageOf(cur.context!)?.position;
-    if (lines.isEmpty) {
-      // Nothing more to land on: show the rest of the page (or nothing above: stay).
-      if (down && page != null) {
-        page.animateTo(
-          (page.pixels + page.viewportDimension * .6).clamp(0, page.maxScrollExtent),
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
-        );
-      }
-      return;
-    }
-    final edge = down ? lines.map((l) => l.$2.top).reduce(min) : lines.map((l) => l.$2.bottom).reduce(max);
-    // From something page-wide (a banner, text) a row is entered at its start.
-    final x = at.width > area.width * .6 ? area.left : at.center.dx;
-    final line = lines.where((l) => down ? l.$2.top < edge + 40 : l.$2.bottom > edge - 40).toList()
-      ..sort((a, b) => (a.$2.center.dx - x).abs().compareTo((b.$2.center.dx - x).abs()));
-    // Straight above or below wins; where a whole line (an episode) and a small button on it
-    // both are, the line: the button is reached with left/right.
-    final across = line.where((l) => l.$2.left <= x && l.$2.right >= x).toList()..sort((a, b) => b.$2.width.compareTo(a.$2.width));
-    if (across.isNotEmpty) line.insert(0, across.first);
-    final next = line.first.$1;
-    next.requestFocus();
-    // Scroll only the page (not the row the item sits in) to bring it up into view.
-    final pageState = _pageOf(next.context!), pagePos = pageState?.position;
-    final view = pageState?.context.findRenderObject();
-    if (pagePos != null && view is RenderBox && view.attached) {
-      final r = line.first.$2, vp = pagePos.viewportDimension;
-      final onPage = pagePos.pixels + r.top - view.localToGlobal(Offset.zero).dy; // where it sits on the whole page
-      // Near the top of the page (a billboard's buttons): show the page from its top.
-      final target = onPage + r.height < vp * .8 ? 0.0 : onPage - vp * (r.height > vp * .6 ? .05 : TvRowAnchor.of(next.context!));
-      pagePos.animateTo(
-        target.clamp(pagePos.minScrollExtent, pagePos.maxScrollExtent),
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-      );
-    }
   }
 }
 

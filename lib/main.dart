@@ -105,19 +105,35 @@ class _HevyfinAppState extends State<HevyfinApp> {
     // A tapped "ready to watch" notification opens the title.
     onAlertTap = _router.push;
     // Google TV's Continue watching row: keep it filled, and open what's picked there.
-    unawaited(TvHome.listen(_router.push));
     final c = context.read<AppState>().client;
     if (c != null) unawaited(TvHome.sync(c, force: true));
+    // Someone else is watching: their Home, not a page the one before had open, and their own
+    // row on the TV's home screen.
+    final app = context.read<AppState>();
+    var who = app.client?.session?.userId;
+    app.addListener(() {
+      final now = app.client?.session?.userId;
+      if (now == who) return;
+      who = now;
+      _router.go('/');
+      final c = app.client;
+      if (now != null && c != null) unawaited(TvHome.sync(c, force: true));
+    });
     // Another device (or the watch party) asks for something to play here.
     context.read<Link>().openPlayer = (id, start, {sync = false}) async {
       final link = context.read<Link>();
       if (link.target != null) {
-        link.target!.remoteStop();
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+        link.target!.remoteStop(keepParty: sync);
+        // Until it's really gone: it closes the page on top, which must not be the new player.
+        for (var i = 0; i < 60 && link.target != null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
       }
       final q = [if (start > Duration.zero) 't=${start.inMilliseconds}', if (sync) 'sync=1'];
-      _router.push('/play/$id${q.isEmpty ? '' : '?${q.join('&')}'}');
+      unawaited(_router.push('/play/$id${q.isEmpty ? '' : '?${q.join('&')}'}'));
     };
+    // (through the same door, so a video that's still playing closes first)
+    unawaited(TvHome.listen((id) => context.read<Link>().openPlayer?.call(id, Duration.zero)));
   }
 
   @override

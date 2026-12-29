@@ -1,7 +1,7 @@
 <script setup>
 // An actor (or director): photo, biography, life dates, what's on Hevyfin and the whole
 // filmography (from Seerr/TMDb when it's connected, else what Jellyfin knows).
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import PosterCard from '../components/PosterCard.vue'
 import SeerrCard from '../components/SeerrCard.vue'
@@ -16,7 +16,11 @@ const d = ref(null)
 const error = ref('')
 const more = ref(false)
 
-onMounted(async () => {
+let run = 0
+// Again with the filmography once Seerr answers (after a reload, that's later than the page).
+watch(seerr.seerrReady, async (on) => {
+  if (!on && d.value) return
+  const mine = ++run
   try {
     let person = null, library = [], tmdb = props.tmdb ? Number(props.tmdb) : null
     if (props.id) {
@@ -29,6 +33,7 @@ onMounted(async () => {
         ;[sp, credits] = await Promise.all([seerr.person(tmdb), seerr.personCredits(tmdb)])
       } catch {}
     }
+    if (mine !== run) return
     const photo = sp?.profilePath ? seerr.image(sp.profilePath, 'h632') : person?.ImageTags?.Primary ? jf.img(person.Id, 'Primary', { tag: person.ImageTags.Primary, width: 600 }) : null
     d.value = {
       name: sp?.name || person?.Name || route.query.name || '',
@@ -45,9 +50,9 @@ onMounted(async () => {
     }
     document.title = `${d.value.name} · Hevyfin`
   } catch (e) {
-    error.value = e.message
+    if (mine === run && !d.value) error.value = e.message
   }
-})
+}, { immediate: true })
 
 const fmt = (s) => (s ? new Date(s).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '')
 const age = computed(() => {

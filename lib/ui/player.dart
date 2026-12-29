@@ -8,6 +8,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
 
 import '../api/jellyfin.dart';
+import '../api/languages.dart';
 import '../state/app_state.dart';
 import '../state/audio_pick.dart';
 import '../state/device.dart';
@@ -17,8 +18,10 @@ import '../state/pip.dart';
 import '../state/tv_home.dart';
 import '../theme.dart';
 import 'player_controls.dart';
+import 'tv_focus.dart';
 import 'widgets/common.dart';
 import 'widgets/screensaver.dart';
+import 'widgets/season_pills.dart';
 import '../host.dart';
 import 'mpv/mpv.dart';
 import 'web_player.dart';
@@ -109,6 +112,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
   final _subs = <StreamSubscription>[];
   bool _reportedStart = false;
   bool _leaving = false;
+
+  /// Which title is being loaded: a slower, older load (or one after Back) stops where it is.
+  int _load = 0;
+  bool _stale(int load) => !mounted || _leaving || load != _load;
   int? _countdown;
   String _overlayFlags = '';
   Timer? _countdownTimer;
@@ -172,7 +179,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     Pip.onAction = (a) {
       switch (a) {
         case 'toggle':
-          _player.playOrPause();
+          _party ? _link.partyToggle(_player.state.playing) : _player.playOrPause();
         case 'back':
           _seekBy(-10);
         case 'forward':
@@ -190,15 +197,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
   Future<void> _startLocal(String id) async {
     final dl = _downloads;
     final d = dl.of(id);
+    final load = ++_load;
     try {
       if (d == null || !d.done) throw 'This download is gone';
       final file = await dl.video(id);
+      if (_stale(load)) return;
       await _player.open(Media(file.path, start: d.resume > const Duration(seconds: 30) ? d.resume : Duration.zero));
       final srt = await dl.subtitle(id);
-      if (await srt.exists()) {
+      final hasSrt = await srt.exists();
+      if (_stale(load)) return;
+      if (hasSrt) {
         final t = SubtitleTrack.uri(srt.uri.toString(), title: 'Subtitles', language: _app.subtitleLang);
         _externalSubs = [t];
         if (_app.subtitleLang.isNotEmpty) await _player.setSubtitleTrack(t);
+        if (_stale(load)) return;
       }
       setState(() {
         _item = Item({'Id': d.id, 'Name': d.name, 'Type': d.type, 'SeriesName': ?d.seriesName});
@@ -212,6 +224,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
 
   Future<void> _start(String id) async {
     if (widget.local) return _startLocal(id);
+    final load = ++_load;
     try {
       var (item, info) = await _c.forPlayer(id, maxBitrate: _maxBitrate);
       // This show's own choice (made on any device) beats the general preference.
@@ -224,6 +237,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
         final String s => s,
         null => _app.subtitleLang,
       };
+      if (_stale(load)) return;
       if (hasMpv(_player)) {
         await mpvSet(_player, 'alang', _langs(audio));
         await mpvSet(_player, 'slang', sub.isEmpty ? '' : _langs(sub));
@@ -237,27 +251,35 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
       } else {
         info = await _audibleFor(id, info, audio);
       }
+      if (_stale(load)) return;
       final handover = id == widget.id ? widget.start : null;
       final start = handover ?? (item.resumePosition > const Duration(seconds: 30) && (item.progress ?? 0) < .95 ? item.resumePosition : Duration.zero);
       // Back to a show after a while: a reminder of where it was, before it plays.
       final recap = id == widget.id && !widget.sync && !widget.trailer && item.isEpisode ? await _recapFor(item, resuming: start > Duration.zero) : null;
+      if (_stale(load)) return;
       await _player.open(Media(_c.streamUrl(id, info), start: start), play: !widget.sync && recap == null);
+      if (_stale(load)) return;
       if (!Host.isWeb) {
         unawaited(ensureAudio(_player, audio));
 
         _externalSubs = _externalFor(id, info);
-        // A transcode carries no subtitles, so load the preferred one ourselves.
-        if (info.isTranscode && sub.isNotEmpty) {
-          final want = info.streams.where((s) => s.type == 'Subtitle' && s.isText && _langMatches(s.language, sub));
-          if (want.isNotEmpty) {
-            await _player.setSubtitleTrack(SubtitleTrack.uri(_c.subtitleUrl(id, info, want.first), title: want.first.title, language: want.first.language));
+        // The preferred subtitles aren't in what mpv opened (a transcode carries none, and a
+        // file beside the video is separate): load them ourselves.
+        if (sub.isNotEmpty) {
+          final mine = info.streams.where((s) => s.type == 'Subtitle' && _langMatches(s.language, sub));
+          final inside = !info.isTranscode && mine.any((s) => !s.isExternal && (s.isText || !Device.isTv));
+          final want = mine.where((s) => s.isText && (info.isTranscode || s.isExternal)).firstOrNull;
+          if (!inside && want != null) {
+            await _player.setSubtitleTrack(SubtitleTrack.uri(_c.subtitleUrl(id, info, want), title: want.title, language: want.language));
           }
         }
       }
+      if (_stale(load)) return;
 
       setState(() {
         _item = item;
         _info = info;
+        if (!Host.isWeb) _burnt = false;
         _next = null;
         _segments = const [];
         _scenes = item.isMovie ? Scene.of(item) : null;
@@ -318,7 +340,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
             // Only rebuild when an overlay button appears or goes away.
             final seg = _activeSegment;
             // Skipping on its own (Settings): once per intro, so going back to watch it works.
-            if (seg != null && _app.autoSkip && _player.state.playing && _autoSkipped.add('$id@${seg.start.inSeconds}')) {
+            if (seg != null && _app.autoSkip && !_party && _player.state.playing && _autoSkipped.add('$id@${seg.start.inSeconds}')) {
               _player.seek(seg.end);
               if (mounted) toast(context, seg.type == 'Recap' ? 'Skipped the recap' : 'Skipped the intro');
             }
@@ -352,7 +374,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
       _progressTimer = Timer.periodic(const Duration(seconds: 10), (_) => _report());
       if (_party && !_player.state.buffering) _link.partyReady(_player.state.position, false);
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (!_stale(load)) setState(() => _error = '$e');
     }
   }
 
@@ -425,7 +447,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     final at = _player.state.position;
     final sub = _player.state.track.subtitle;
     try {
-      final info = await _c.playbackInfo(item.id, maxBitrate: _maxBitrate, audioIndex: audio, transcode: true);
+      final info = await _c.playbackInfo(item.id, maxBitrate: _maxBitrate, audioIndex: audio, subtitleIndex: _burnt ? _webSub : null, transcode: true);
       unawaited(_c.endTranscode(old));
       await _player.open(Media(_c.streamUrl(item.id, info), start: at));
       _externalSubs = _externalFor(item.id, info);
@@ -452,6 +474,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
       final info = await _c.playbackInfo(item.id, maxBitrate: _maxBitrate, audioIndex: audio, subtitleIndex: burn ?? -1, transcode: true);
       unawaited(_c.endTranscode(old));
       await _player.open(Media(_c.streamUrl(item.id, info), start: at));
+      if (!Host.isWeb) {
+        _externalSubs = _externalFor(item.id, info);
+        await _player.setSubtitleTrack(SubtitleTrack.no());
+      }
       if (!mounted) return;
       setState(() {
         _info = info;
@@ -465,6 +491,26 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     } catch (e) {
       if (mounted) toast(context, 'Could not switch: $e');
     }
+  }
+
+  /// The file's audio track that's playing, by the server's number for it.
+  Future<int?> _audioPlaying() async {
+    final info = _info;
+    if (info == null) return null;
+    if (info.isTranscode) return _webAudio ?? info.transcodeAudio ?? info.defaultAudio;
+    final at = _player.state.track.audio.id;
+    final n = int.tryParse(at == 'auto' ? await currentAid(_player) ?? '' : at);
+    final inside = info.streams.where((s) => s.type == 'Audio' && !s.isExternal).toList();
+    return n == null || n < 1 || n > inside.length ? info.defaultAudio : inside[n - 1].index;
+  }
+
+  /// A picture subtitle (Blu-ray, DVD), where nothing here can draw it: the server puts it in
+  /// the picture. Null stops that; [then] is the text subtitle to show instead.
+  Future<void> _burnSubtitle(MediaStream? s, {SubtitleTrack? then}) async {
+    await _webReopen(audio: await _audioPlaying(), burn: s?.index);
+    if (then == null || !mounted) return;
+    final again = _externalSubs.where((e) => e.language == then.language && e.title == then.title).firstOrNull;
+    if (again != null) await _player.setSubtitleTrack(again);
   }
 
   /// mpv language lists: "eng" also matches "en".
@@ -481,11 +527,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     final d = _local;
     if (d != null) {
       // Offline: remember the spot here; the server hears about it once back online.
-      final pos = _player.state.position;
-      await _downloads.saveResume(d.id, pos);
-      unawaited(
-        _c.post('/UserItems/${d.id}/UserData', query: {'userId': _c.userId}, body: {'PlaybackPositionTicks': pos.inMicroseconds * 10}).catchError((_) => null),
-      );
+      final pos = _player.state.position, dur = _player.state.duration;
+      final seen = _player.state.completed || (dur > Duration.zero && pos >= dur * .95);
+      await _downloads.saveResume(d.id, seen ? Duration.zero : pos, watched: seen);
       return;
     }
     final info = _info, item = _item;
@@ -588,6 +632,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
 
   void _startCountdown(int seconds) {
     if (_autoAdvances >= 3) {
+      _player.pause(); // the question covers the picture
       setState(() => _askStillWatching = true);
       return;
     }
@@ -633,7 +678,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
   /// Any key or touch means someone's there.
   bool _onAnyKey(KeyEvent e) {
     _autoAdvances = 0;
-    return false;
+    return Device.isTv && e is! KeyUpEvent && _rescueRemote(e);
+  }
+
+  /// TV: the remote is on nothing (what it was on went away: a menu, a question over the
+  /// video). It goes back to the video, and this press already counts there.
+  bool _rescueRemote(KeyEvent e) {
+    final c = _controls.currentState, p = FocusManager.instance.primaryFocus;
+    if (!mounted || c == null || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    if (p != null && p is! FocusScopeNode && p.context != null && p.context!.mounted) return false;
+    c.takeRemote();
+    return c.drive(e) == KeyEventResult.handled;
   }
 
   Future<void> _playNext({bool auto = false}) async {
@@ -642,6 +697,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     if (!auto) _autoAdvances = 0;
     _countdownTimer?.cancel();
     await _stopReport();
+    if (!mounted) return;
     setState(() {
       _item = null;
       _countdown = null;
@@ -687,14 +743,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     ).then((_) => Device.isTv ? _controls.currentState?.hide() : null);
   }
 
-  Future<void> _leave() async {
+  Future<void> _leave({bool keepParty = false}) async {
     if (_leaving) return;
     _leaving = true;
-    if (_party) unawaited(_link.leaveParty());
-    await _stopReport();
+    if (_party && !keepParty) unawaited(_link.leaveParty());
+    // The server is told where it stopped, but a slow one doesn't keep the player on screen:
+    // the rows are refreshed again once it knows.
+    final told = _stopReport();
+    unawaited(_player.pause());
+    await told.timeout(const Duration(milliseconds: 1200), onTimeout: () => unawaited(told.whenComplete(_app.bump)));
     _app.bump();
     unawaited(TvHome.sync(_c, force: true));
-    if (mounted && context.canPop()) context.pop();
+    if (mounted) context.canPop() ? context.pop() : context.go('/');
   }
 
   void _onPip() => setState(() {});
@@ -714,7 +774,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
   }
 
   @override
-  void remoteStop() => _leave();
+  void remoteStop({bool keepParty = false}) => _leave(keepParty: keepParty);
   @override
   void remoteNext() => _next == null ? null : _playNext();
 
@@ -744,16 +804,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     }
   }
 
+  /// A skip button: in a watch party everyone skips.
+  void _skipTo(Duration to) => _party ? _link.partySeek(to) : _player.seek(to);
+
   /// On a TV, OK presses the Skip Intro / Next Episode button while it's on screen.
   VoidCallback? get _overlayAction {
     if (_recap != null) return _endRecap;
     if (_asleep) return _wakeUp;
     final seg = _activeSegment;
-    if (seg != null) return () => _player.seek(seg.end);
+    if (seg != null) return () => _skipTo(seg.end);
     final scene = _sceneSkip;
-    if (scene != null) return () => _player.seek(scene.to);
+    if (scene != null) return () => _skipTo(scene.to);
     final credits = _creditsSkip;
-    if (credits != null) return () => _player.seek(credits);
+    if (credits != null) return () => _skipTo(credits);
     if (_askStillWatching) return _playNext;
     if (_creditsCard && _cardOnWatch) return _watchCredits;
     if (_nearEnd || _countdown != null) return _playNext;
@@ -942,13 +1005,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
             body: _error != null
                 ? Stack(
                     children: [
-                      ErrorView(
+                      TvArea(child: ErrorView(
                         "Couldn't play this: $_error",
                         onRetry: () {
                           setState(() => _error = null);
                           _start(widget.id);
                         },
-                      ),
+                      )),
                       SafeArea(
                         child: IconButton(
                           onPressed: _leave,
@@ -1006,20 +1069,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
                             bottom: _desktop ? 110 : 130,
                             child: _OverlayButton(
                               label: _activeSegment!.type == 'Recap' ? 'Skip Recap' : 'Skip Intro',
-                              onTap: () => _player.seek(_activeSegment!.end),
+                              onTap: () => _skipTo(_activeSegment!.end),
                             ),
                           ),
                         if (_creditsSkip != null && _activeSegment == null && !Pip.active.value)
                           Positioned(
                             right: 40,
                             bottom: _desktop ? 110 : 130,
-                            child: _OverlayButton(label: 'Skip Credits', onTap: () => _player.seek(_creditsSkip!)),
+                            child: _OverlayButton(label: 'Skip Credits', onTap: () => _skipTo(_creditsSkip!)),
                           ),
                         if (_sceneSkip != null && !Pip.active.value)
                           Positioned(
                             right: 40,
                             bottom: _desktop ? 110 : 130,
-                            child: _OverlayButton(label: _sceneSkip!.label, onTap: () => _player.seek(_sceneSkip!.to)),
+                            child: _OverlayButton(label: _sceneSkip!.label, onTap: () => _skipTo(_sceneSkip!.to)),
                           ),
                         if (_nearEnd && _countdown == null && !_askStillWatching && !Pip.active.value)
                           Positioned(
@@ -1047,11 +1110,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
                             ),
                           )
                         else if (_countdown != null && _next != null && !Pip.active.value)
-                          _NextUpCard(next: _next!, seconds: _countdown!, onPlay: _playNext, onCancel: _leave),
-                        if (_askStillWatching && !Pip.active.value) _StillWatching(series: _item?.seriesName ?? '', onContinue: _playNext, onLeave: _leave),
+                          TvArea(child: _NextUpCard(next: _next!, seconds: _countdown!, onPlay: _playNext, onCancel: _leave)),
+                        if (_askStillWatching && !Pip.active.value) TvArea(child: _StillWatching(series: _item?.seriesName ?? '', onContinue: _playNext, onLeave: _leave)),
                         if (_recap != null && _item != null && !Pip.active.value)
-                          _Recap(episode: _recap!, resuming: _recap!.id == _item!.id, onContinue: _endRecap, onBack: _leave),
-                        if (_asleep && !Pip.active.value) _Asleep(onContinue: _wakeUp, onLeave: _leave),
+                          TvArea(child: _Recap(episode: _recap!, resuming: _recap!.id == _item!.id, onContinue: _endRecap, onBack: _leave)),
+                        if (_asleep && !Pip.active.value) TvArea(child: _Asleep(onContinue: _wakeUp, onLeave: _leave)),
                       ],
                     ),
                   ),
@@ -1066,7 +1129,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
     var p = _player.state.position + Duration(seconds: s);
     if (p < Duration.zero) p = Duration.zero;
     if (d > Duration.zero && p > d) p = d;
-    _player.seek(p);
+    _skipTo(p);
   }
 
   void _webTracksSheet(BuildContext context) {
@@ -1090,12 +1153,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
           if (s != null && !s.isText) {
             _webReopen(audio: _webAudio, burn: s.index);
           } else {
-            if (_burnt) _webReopen(audio: _webAudio, burn: null);
             setState(() {
               _webSub = null;
               _cues = const [];
             });
-            if (s != null) _webShowSubtitle(_item!.id, info, s);
+            () async {
+              // The lines belong to the stream that's playing: the new one first.
+              if (_burnt) await _webReopen(audio: _webAudio, burn: null);
+              if (s != null && mounted) await _webShowSubtitle(_item!.id, _info!, s);
+            }();
           }
           if (remember != null) _c.saveShowTrack(remember, subtitle: s == null ? 'off' : s.language).catchError((_) {});
         },
@@ -1106,27 +1172,33 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver imp
   Future<void> _tracksSheet(BuildContext context) async {
     if (Host.isWeb) return _webTracksSheet(context);
     final aid = await currentAid(_player);
+    final sid = await mpvGet(_player, 'sid').catchError((_) => null);
     if (!context.mounted) return;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Hy.surface,
-      isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: 760),
-      builder: (_) => TracksSheet(
-        player: _player,
-        external: _externalSubs,
-        aid: aid,
-        // a transcode: the file's audio tracks (the stream has one), another one is a new stream
-        serverAudio: (_info?.isTranscode ?? false) ? _info!.streams.where((s) => s.type == 'Audio').toList() : null,
-        serverAudioPlaying: _webAudio ?? _info?.defaultAudio,
-        onServerAudio: (a) => _reopenAudio(a.index),
-        // A show remembers its languages for the next episodes, on every device.
-        onChoice: switch (_item?.seriesId) {
-          final sid? => (audio, subtitle) => _c.saveShowTrack(sid, audio: audio, subtitle: subtitle).catchError((_) {}),
-          null => null,
-        },
-      ),
-    ).then((_) => Device.isTv ? _controls.currentState?.hide() : null);
+    final info = _info, transcode = info?.isTranscode ?? false;
+    Widget sheet(BuildContext _) => TracksSheet(
+      player: _player,
+      external: _externalSubs,
+      aid: aid,
+      sid: sid,
+      // a transcode: the file's audio tracks (the stream has one), another one is a new stream
+      serverAudio: transcode ? info!.streams.where((s) => s.type == 'Audio').toList() : null,
+      serverAudioPlaying: _webAudio ?? info?.defaultAudio,
+      onServerAudio: (a) => _reopenAudio(a.index),
+      // A show remembers its languages for the next episodes, on every device.
+      onChoice: switch (_item?.seriesId) {
+        final sid? => (audio, subtitle) => _c.saveShowTrack(sid, audio: audio, subtitle: subtitle).catchError((_) {}),
+        null => null,
+      },
+      // Picture subtitles: a TV's video goes straight to the screen, past whatever would draw
+      // them, and a transcode doesn't carry them.
+      burnable: info != null && _local == null && (transcode || Device.isTv)
+          ? info.streams.where((s) => s.type == 'Subtitle' && !s.isText).toList()
+          : const [],
+      burning: _burnt ? _webSub : null,
+      onBurn: (s, then) => _burnSubtitle(s, then: then),
+    );
+    await showTracks(context, sheet);
+    if (Device.isTv) _controls.currentState?.hide();
   }
 }
 
@@ -1296,6 +1368,7 @@ class _CreditsCard extends StatelessWidget {
               ),
               const Spacer(),
               FilledButton.icon(
+                autofocus: true,
                 onPressed: onPlay,
                 style: FilledButton.styleFrom(
                   backgroundColor: Colors.white,
@@ -1381,27 +1454,23 @@ class _Recap extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      // The TV's OK presses Continue (see _overlayAction), so the buttons don't take focus there.
-                      ExcludeFocus(
-                        excluding: Device.isTv,
-                        child: Wrap(
+                      Wrap(
                           spacing: 12,
                           runSpacing: 10,
                           children: [
                             FilledButton.icon(
+                              autofocus: true,
                               onPressed: onContinue,
                               style: FilledButton.styleFrom(
                                 backgroundColor: Colors.white,
                                 foregroundColor: Colors.black,
-                                side: Device.isTv ? const BorderSide(color: Hy.orange, width: 3) : null,
                               ),
                               icon: const Icon(Icons.play_arrow_rounded),
                               label: Text(resuming ? 'Resume' : 'Play episode'),
                             ),
-                            if (!Device.isTv) OutlinedButton(onPressed: onBack, child: const Text('Back')),
+                            OutlinedButton(onPressed: onBack, child: const Text('Back')),
                           ],
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -1436,25 +1505,23 @@ class _Asleep extends StatelessWidget {
           style: TextStyle(color: Hy.textDim, fontSize: 16),
         ),
         const SizedBox(height: 26),
-        ExcludeFocus(
-          excluding: Device.isTv,
-          child: Row(
+        Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               FilledButton.icon(
+                autofocus: true,
                 onPressed: onContinue,
                 style: FilledButton.styleFrom(
                   backgroundColor: Colors.white,
                   foregroundColor: Colors.black,
-                  side: Device.isTv ? const BorderSide(color: Hy.orange, width: 3) : null,
                 ),
                 icon: const Icon(Icons.play_arrow_rounded),
                 label: const Text('Keep watching'),
               ),
-              if (!Device.isTv) ...[const SizedBox(width: 12), OutlinedButton(onPressed: onLeave, child: const Text('Stop'))],
+              const SizedBox(width: 12),
+              OutlinedButton(onPressed: onLeave, child: const Text('Stop')),
             ],
           ),
-        ),
       ],
     ),
   );
@@ -1552,13 +1619,34 @@ class _NextUpCard extends StatelessWidget {
   );
 }
 
-/// Audio and subtitle picker.
+/// Opens [TracksSheet]: over the whole screen on a TV, else as a sheet from the bottom.
+Future<void> showTracks(BuildContext context, WidgetBuilder sheet) => Device.isTv
+    ? showGeneralDialog<void>(
+        context: context,
+        barrierColor: Colors.transparent,
+        transitionDuration: const Duration(milliseconds: 160),
+        transitionBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
+        pageBuilder: (ctx, _, _) => sheet(ctx),
+      )
+    : showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: Hy.surface,
+        isScrollControlled: true,
+        constraints: const BoxConstraints(maxWidth: 760),
+        builder: sheet,
+      );
+
+/// One line in the audio and subtitle menu.
+typedef TrackOption = ({String label, bool on, VoidCallback pick});
+
+/// Audio and subtitle picker: a sheet on phones and computers, and on a TV two columns over
+/// the whole screen that the remote walks (see [TvTrackColumns]).
 class TracksSheet extends StatelessWidget {
   final Player player;
   final List<SubtitleTrack> external;
 
-  /// mpv's own audio track id when it picked one itself (see [currentAid]).
-  final String? aid;
+  /// mpv's own audio and subtitle track ids when it picked them itself (see [currentAid]).
+  final String? aid, sid;
 
   /// Called with the language picked (subtitle "off" for none).
   final void Function(String? audio, String? subtitle)? onChoice;
@@ -1567,13 +1655,35 @@ class TracksSheet extends StatelessWidget {
   final List<MediaStream>? serverAudio;
   final int? serverAudioPlaying;
   final void Function(MediaStream)? onServerAudio;
-  const TracksSheet(
-      {super.key, required this.player, required this.external, this.aid, this.onChoice, this.serverAudio, this.serverAudioPlaying, this.onServerAudio});
+
+  /// Picture subtitles only the server can show, by putting them in the picture; [burning] is
+  /// the one it does now. [onBurn] with null stops it, for the text subtitle that comes with it.
+  final List<MediaStream> burnable;
+  final int? burning;
+  final void Function(MediaStream? stream, SubtitleTrack? then)? onBurn;
+  const TracksSheet({
+    super.key,
+    required this.player,
+    required this.external,
+    this.aid,
+    this.sid,
+    this.onChoice,
+    this.serverAudio,
+    this.serverAudioPlaying,
+    this.onServerAudio,
+    this.burnable = const [],
+    this.burning,
+    this.onBurn,
+  });
 
   static String _name(String? title, String? lang, String id) {
-    final parts = [if (lang != null && lang.isNotEmpty) lang.toUpperCase(), if (title != null && title.isNotEmpty) title];
-    return parts.isEmpty ? 'Track $id' : parts.join(' – ');
+    final language = languageName(lang), name = title ?? '';
+    if (language.isEmpty) return name.isEmpty ? 'Track $id' : name;
+    if (name.isEmpty) return language;
+    return name.toLowerCase().contains(language.toLowerCase()) ? name : '$language – $name';
   }
+
+  static bool _picture(SubtitleTrack t) => _PlayerPageState._imageSubs.contains((t.codec ?? '').toLowerCase());
 
   @override
   Widget build(BuildContext context) => StreamBuilder<Tracks>(
@@ -1586,60 +1696,91 @@ class TracksSheet extends StatelessWidget {
         final tracks = player.state.tracks;
         final cur = snap.data ?? player.state.track;
         final audio = tracks.audio.where((t) => t.id != 'auto' && t.id != 'no' && !cantDecode(t.codec)).toList();
-        // "auto" means mpv picked one itself; which one is in its own `aid`.
+        // "auto" means mpv picked one itself; which one is in its own `aid` (and `sid`).
         final playing = cur.audio.id == 'auto' ? aid : cur.audio.id;
-        final subs = tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').toList();
+        final showing = burning != null ? null : (cur.subtitle.id == 'auto' ? sid ?? 'no' : cur.subtitle.id);
+        final all = tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no' && !(burnable.isNotEmpty && _picture(t))).toList();
+        // One loaded from the server shows up among mpv's own too, under a number: once is enough.
+        final subs = all.where((t) => !external.any((e) => e.title == t.title && e.language == t.language && t.id != e.id)).toList();
         final loaded = subs.map((s) => s.id).toSet();
         final extra = external.where((e) => !loaded.contains(e.id)).toList();
 
-        Widget option(String label, bool selected, VoidCallback onTap) => ListTile(
-          dense: true,
-          autofocus: selected,
-          onTap: onTap,
-          leading: Icon(selected ? Icons.check_rounded : null, color: Hy.orange),
-          title: Text(label, style: TextStyle(fontWeight: selected ? FontWeight.w800 : FontWeight.w500)),
-        );
+        void subtitle(SubtitleTrack t) => burning != null ? onBurn?.call(null, t) : player.setSubtitleTrack(t);
 
-        final audioCol = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Text('Audio', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-            ),
-            if (serverAudio case final server?)
-              for (final a in server)
-                option(_name(a.title, a.language, '${a.index}'), serverAudioPlaying == a.index, () {
+        final audioOptions = <TrackOption>[
+          if (serverAudio case final server?)
+            for (final a in server)
+              (
+                label: _name(a.title, a.language, '${a.index}'),
+                on: serverAudioPlaying == a.index,
+                pick: () {
                   onServerAudio?.call(a);
                   if ((a.language ?? '').isNotEmpty) onChoice?.call(a.language, null);
-                  Navigator.of(context).maybePop();
-                })
-            else
-              for (final a in audio)
-                option(_name(a.title, a.language, a.id), playing == a.id, () {
+                  if (!Device.isTv) Navigator.of(context).maybePop(); // the TV's menu closes itself
+                },
+              )
+          else
+            for (final a in audio)
+              (
+                label: _name(a.title, a.language, a.id),
+                on: playing == a.id,
+                pick: () {
                   player.setAudioTrack(a);
                   if ((a.language ?? '').isNotEmpty) onChoice?.call(a.language, null);
-                }),
-          ],
-        );
-        final subCol = Column(
+                },
+              ),
+        ];
+        final subtitleOptions = <TrackOption>[
+          (
+            label: 'Off',
+            on: showing == 'no',
+            pick: () {
+              subtitle(SubtitleTrack.no());
+              onChoice?.call(null, 'off');
+            },
+          ),
+          for (final s in [...subs, ...extra])
+            (
+              label: _name(s.title, s.language, subs.contains(s) ? s.id : 'from the server'),
+              on: showing == s.id,
+              pick: () {
+                subtitle(s);
+                if ((s.language ?? '').isNotEmpty) onChoice?.call(null, s.language);
+              },
+            ),
+          for (final b in burnable)
+            (
+              label: _name(b.title, b.language, '${b.index}'),
+              on: burning == b.index,
+              pick: () {
+                onBurn?.call(b, null);
+                if ((b.language ?? '').isNotEmpty) onChoice?.call(null, b.language);
+                if (!Device.isTv) Navigator.of(context).maybePop();
+              },
+            ),
+        ];
+        if (Device.isTv) return TvTrackColumns(audio: audioOptions, subtitles: subtitleOptions);
+
+        Widget column(String title, List<TrackOption> options) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Text('Subtitles', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
             ),
-            option('Off', cur.subtitle.id == 'no', () {
-              player.setSubtitleTrack(SubtitleTrack.no());
-              onChoice?.call(null, 'off');
-            }),
-            for (final s in [...subs, ...extra])
-              option(_name(s.title, s.language, subs.contains(s) ? s.id : 'ext'), cur.subtitle.id == s.id, () {
-                player.setSubtitleTrack(s);
-                if ((s.language ?? '').isNotEmpty) onChoice?.call(null, s.language);
-              }),
+            for (final o in options)
+              ListTile(
+                dense: true,
+                autofocus: o.on,
+                selected: o.on,
+                selectedColor: Colors.white,
+                onTap: o.pick,
+                leading: Icon(o.on ? Icons.check_rounded : null, color: Hy.orange),
+                title: Text(o.label, style: TextStyle(fontWeight: o.on ? FontWeight.w800 : FontWeight.w500)),
+              ),
           ],
         );
+        final audioCol = column('Audio', audioOptions), subCol = column('Subtitles', subtitleOptions);
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .7),
@@ -1662,6 +1803,162 @@ class TracksSheet extends StatelessWidget {
   );
 }
 
+/// The audio and subtitle menu for the remote: it opens on the subtitle that's on, up and down
+/// walk a column, left and right change column (back onto what's on there), and OK picks one
+/// and closes the menu.
+class TvTrackColumns extends StatefulWidget {
+  final List<TrackOption> audio, subtitles;
+  const TvTrackColumns({super.key, required this.audio, required this.subtitles});
+  @override
+  State<TvTrackColumns> createState() => _TvTrackColumnsState();
+}
+
+class _TvTrackColumnsState extends State<TvTrackColumns> {
+  static const _rowH = 58.0;
+  late int _col = widget.subtitles.isEmpty ? 0 : 1;
+  late final _at = [_on(widget.audio), _on(widget.subtitles)];
+  final _scroll = [ScrollController(), ScrollController()];
+  final _node = FocusNode(debugLabel: 'tracks');
+  bool _pressed = false;
+
+  static int _on(List<TrackOption> l) => l.indexWhere((o) => o.on).clamp(0, 1 << 20);
+  List<List<TrackOption>> get _cols => [widget.audio, widget.subtitles];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _node.requestFocus();
+      for (var c = 0; c < 2; c++) {
+        _reveal(c, jump: true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final s in _scroll) {
+      s.dispose();
+    }
+    _node.dispose();
+    super.dispose();
+  }
+
+  /// Keeps the marked line near the middle of its column.
+  void _reveal(int col, {bool jump = false}) {
+    final s = _scroll[col];
+    if (!s.hasClients) return;
+    final to = (_at[col] * _rowH - s.position.viewportDimension / 2 + _rowH / 2).clamp(0.0, s.position.maxScrollExtent);
+    jump ? s.jumpTo(to) : s.animateTo(to, duration: const Duration(milliseconds: 160), curve: Curves.easeOutCubic);
+  }
+
+  KeyEventResult _key(FocusNode _, KeyEvent e) {
+    final k = e.logicalKey, down = e is KeyDownEvent;
+    if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter || k == LogicalKeyboardKey.gameButtonA) {
+      // On release: the press that opened this menu doesn't pick, and picking doesn't land on
+      // the video behind it.
+      if (down) _pressed = true;
+      if (e is KeyUpEvent && _pressed) {
+        _pressed = false;
+        final options = _cols[_col], i = _at[_col];
+        if (i < options.length) {
+          final nav = Navigator.of(context), route = ModalRoute.of(context);
+          options[i].pick();
+          if (route?.isCurrent ?? false) nav.maybePop();
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    final step = k == LogicalKeyboardKey.arrowDown ? 1 : (k == LogicalKeyboardKey.arrowUp ? -1 : 0);
+    final side = k == LogicalKeyboardKey.arrowRight ? 1 : (k == LogicalKeyboardKey.arrowLeft ? 0 : null);
+    if (step == 0 && side == null) return KeyEventResult.ignored;
+    if (e is KeyUpEvent) return KeyEventResult.handled;
+    setState(() {
+      if (side != null) {
+        if (_cols[side].isNotEmpty) _col = side;
+      } else {
+        _at[_col] = (_at[_col] + step).clamp(0, (_cols[_col].length - 1).clamp(0, 1 << 20));
+      }
+    });
+    _reveal(_col);
+    return KeyEventResult.handled;
+  }
+
+  Widget _column(int col, String title) {
+    final options = _cols[col], mine = _col == col;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+          child: Text(title, style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: mine ? Colors.white : Hy.textMute)),
+        ),
+        Expanded(
+          child: ListView.builder(
+            controller: _scroll[col],
+            itemExtent: _rowH,
+            itemCount: options.length,
+            itemBuilder: (_, i) {
+              final o = options[i], here = mine && _at[col] == i;
+              return AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                margin: const EdgeInsets.symmetric(vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                decoration: BoxDecoration(color: here ? Colors.white : Colors.transparent, borderRadius: BorderRadius.circular(8)),
+                child: Row(
+                  children: [
+                    SizedBox(width: 34, child: o.on ? const Icon(Icons.check_rounded, color: Hy.orange, size: 24) : null),
+                    Expanded(
+                      child: Text(
+                        o.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: o.on || here ? FontWeight.w800 : FontWeight.w500,
+                          color: here ? Colors.black : (o.on ? Colors.white : Hy.textDim),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // A track that just loaded can shift the lists.
+    for (var c = 0; c < 2; c++) {
+      _at[c] = _at[c].clamp(0, (_cols[c].length - 1).clamp(0, 1 << 20));
+    }
+    return Focus(
+      focusNode: _node,
+      autofocus: true,
+      onKeyEvent: _key,
+      child: Material(
+        color: Colors.black.withValues(alpha: .86),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(80, 56, 80, 40),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: _column(0, 'Audio')),
+              const SizedBox(width: 40),
+              Expanded(child: _column(1, 'Subtitles')),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Netflix's in-player episode browser: seasons across the top, episodes as cards.
 class _EpisodesPanel extends StatefulWidget {
   final JellyfinClient client;
@@ -1676,27 +1973,55 @@ class _EpisodesPanelState extends State<_EpisodesPanel> {
   List<Item>? _seasons;
   String? _seasonId;
   List<Item>? _episodes;
+  Object? _error;
+  ScrollController? _scroll;
+  static const _cardW = 280.0;
+  final _playing = FocusNode(debugLabel: 'episode playing');
+  bool _opened = false;
+
+  @override
+  void dispose() {
+    _scroll?.dispose();
+    _playing.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
     _seasonId = widget.current.seasonId;
-    widget.client.seasons(widget.current.seriesId!).then((s) => mounted ? setState(() => _seasons = s) : null);
+    widget.client.seasons(widget.current.seriesId!).then((s) => mounted ? setState(() => _seasons = s) : null).catchError((_) => null);
     _load();
   }
 
   Future<void> _load() async {
-    setState(() => _episodes = null);
-    final e = await widget.client.episodes(widget.current.seriesId!, seasonId: _seasonId);
-    if (mounted) setState(() => _episodes = e);
+    final season = _seasonId;
+    setState(() => _error = null);
+    try {
+      final e = await widget.client.episodes(widget.current.seriesId!, seasonId: season);
+      if (!mounted || season != _seasonId) return;
+      final idx = e.indexWhere((x) => x.id == widget.current.id), old = _scroll;
+      setState(() {
+        _episodes = e;
+        _scroll = ScrollController(initialScrollOffset: idx > 0 ? (idx - .3) * (_cardW + 14) : 0);
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        old?.dispose();
+        // The remote starts on the episode that's playing (later on it's wherever it was put).
+        if (Device.isTv && mounted && !_opened && _playing.context != null) _playing.requestFocus();
+        _opened = true;
+      });
+    } catch (e) {
+      if (mounted && season == _seasonId) setState(() => _error = e);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final eps = _episodes;
     final idx = eps?.indexWhere((e) => e.id == widget.current.id) ?? -1;
-    const cardW = 280.0;
-    return Material(
+    const cardW = _cardW;
+    return TvArea(child: Material(
       color: Colors.transparent,
       child: SafeArea(
         child: Column(
@@ -1705,32 +2030,30 @@ class _EpisodesPanelState extends State<_EpisodesPanel> {
               padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
               child: Row(
                 children: [
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded, color: Colors.white, size: 28),
-                  ),
+                  if (Device.isTv)
+                    const SizedBox(width: 16)
+                  else
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded, color: Colors.white, size: 28),
+                    ),
                   const SizedBox(width: 6),
                   Text(widget.current.seriesName ?? '', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
                   const SizedBox(width: 16),
                   Expanded(
                     child: SizedBox(
-                      height: 40,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
-                          for (final s in _seasons ?? const <Item>[])
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ChoiceChip(
-                                label: Text(s.name),
-                                selected: s.id == _seasonId,
-                                onSelected: (_) {
-                                  setState(() => _seasonId = s.id);
+                      height: 52,
+                      child: Center(
+                        child: _seasons == null || _seasons!.length < 2
+                            ? null
+                            : SeasonPills(
+                                seasons: _seasons!,
+                                selected: _seasons!.where((s) => s.id == _seasonId).firstOrNull ?? _seasons!.first,
+                                onPick: (s) {
+                                  _seasonId = s.id;
                                   _load();
                                 },
                               ),
-                            ),
-                        ],
                       ),
                     ),
                   ),
@@ -1738,12 +2061,15 @@ class _EpisodesPanelState extends State<_EpisodesPanel> {
               ),
             ),
             Expanded(
-              child: eps == null
+              child: _error != null
+                  ? ErrorView('$_error', onRetry: _load)
+                  : eps == null
                   ? const Center(child: CircularProgressIndicator(color: Hy.orange))
                   : ListView.separated(
-                      controller: ScrollController(initialScrollOffset: idx > 0 ? (idx - .3) * (cardW + 14) : 0),
+                      key: ValueKey(eps.firstOrNull?.id),
+                      controller: _scroll,
                       scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+                      padding: const EdgeInsets.fromLTRB(32, 28, 32, 28),
                       itemCount: eps.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 14),
                       itemBuilder: (context, i) {
@@ -1752,14 +2078,16 @@ class _EpisodesPanelState extends State<_EpisodesPanel> {
                         return FadeIn(
                           delay: Duration(milliseconds: 30 * (i - idx).abs().clamp(0, 8)),
                           from: const Offset(.1, 0),
-                          child: HoverScale(
+                          child: Align(alignment: Alignment.topCenter, child: HoverScale(
                             scale: 1.03,
-                            // The remote starts on the episode that's playing.
+                            outside: true,
                             autofocus: now,
+                            focusNode: now ? _playing : null,
                             onTap: () => widget.onPick(e),
                             child: SizedBox(
                               width: cardW,
                               child: Column(
+                                mainAxisSize: MainAxisSize.min, // the ring goes around the card, not down the screen
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Container(
@@ -1801,7 +2129,7 @@ class _EpisodesPanelState extends State<_EpisodesPanel> {
                                 ],
                               ),
                             ),
-                          ),
+                          )),
                         );
                       },
                     ),
@@ -1809,20 +2137,9 @@ class _EpisodesPanelState extends State<_EpisodesPanel> {
           ],
         ),
       ),
-    );
+    ));
   }
 }
-
-/// mpv language lists: "eng" also matches "en".
-String mpvLangs(String iso3) => switch (iso3) {
-  'eng' => 'eng,en',
-  'dut' || 'nld' => 'dut,nld,nl',
-  'fre' || 'fra' => 'fre,fra,fr',
-  'ger' || 'deu' => 'ger,deu,de',
-  'spa' => 'spa,es',
-  'jpn' => 'jpn,ja',
-  _ => iso3,
-};
 
 /// The audio track mpv is playing ('no' for none), also when it picked it itself.
 Future<String?> currentAid(Player p) async {
@@ -1857,8 +2174,6 @@ Future<void> ensureAudio(Player p, String lang) async {
     await p.setAudioTrack(pick);
   } catch (_) {}
 }
-
-bool langMatches(String? lang, String want) => lang != null && mpvLangs(want).split(',').contains(lang.toLowerCase());
 
 /// Subtitle text colours on offer (Settings, Subtitles).
 const subColors = {'white': Colors.white, 'yellow': Color(0xFFFFE14D)};

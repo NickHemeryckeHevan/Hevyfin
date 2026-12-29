@@ -330,9 +330,9 @@ class _Round extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Tooltip(
     message: label,
-    child: InkWell(
+    child: HoverScale(
       onTap: onTap,
-      customBorder: const CircleBorder(),
+      radius: 30,
       child: Container(
         width: 46,
         height: 46,
@@ -577,6 +577,7 @@ class CollectionsPage extends StatelessWidget {
                     delay: Duration(milliseconds: 25 * n),
                     child: HoverScale(
                       scale: 1.04,
+                      outside: true,
                       onTap: () => context.push('/item/${b.id}'),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

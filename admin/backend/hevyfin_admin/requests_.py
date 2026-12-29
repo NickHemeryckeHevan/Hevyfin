@@ -75,7 +75,10 @@ def search():
 @bp.post("/api/requests")
 def request_for():
     b = request.get_json(silent=True) or {}
-    body = {"mediaType": b.get("type"), "mediaId": int(b.get("id")), "userId": int(b["userId"]) if b.get("userId") else None}
+    try:
+        body = {"mediaType": b.get("type"), "mediaId": int(b.get("id")), "userId": int(b["userId"]) if b.get("userId") else None}
+    except (TypeError, ValueError):
+        return jsonify(error="Pick a film or show from the list"), 400
     if body["mediaType"] == "tv":
         body["seasons"] = b.get("seasons") or "all"
     r = seerr("POST", "request", json={k: v for k, v in body.items() if v is not None})

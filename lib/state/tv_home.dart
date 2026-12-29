@@ -13,12 +13,12 @@ abstract final class TvHome {
   static DateTime _last = DateTime(2000);
 
   /// Opens `hevyfin://play/<id>` links: the one the app started with, and later ones.
-  static Future<void> listen(void Function(String route) open) async {
+  static Future<void> listen(void Function(String id) open) async {
     if (!Device.isTv) return;
     void handle(String? link) {
       final u = Uri.tryParse(link ?? '');
       if (u == null || u.scheme != 'hevyfin' || u.host != 'play' || u.pathSegments.isEmpty) return;
-      open('/play/${u.pathSegments.first}');
+      open(u.pathSegments.first);
     }
 
     _channel.setMethodCallHandler((call) async {

@@ -18,12 +18,12 @@ Environment:
   CINEMA_WEEKS      how far back counts as "in cinemas" (default 8)
   CINEMA_LANGUAGES  original languages to keep, comma-separated ISO 639-1 codes (default en;
                     empty: any)
-  CONTAINER         podman (default), docker, or none (yt-dlp from PATH)
+  CONTAINER         podman (default), docker, or none (yt-dlp and ffmpeg from PATH)
   YTDLP_IMAGE       default docker.io/jauderho/yt-dlp:latest
 """
 import datetime, json, os, re, subprocess, sys, urllib.request
 
-DIR = os.path.join(os.environ.get("CINEMA_DIR", "/media/Cinema"), "Trailers")
+DIR = os.path.join(os.path.abspath(os.environ.get("CINEMA_DIR", "/media/Cinema")), "Trailers")
 TOTAL = int(os.environ.get("CINEMA_TOTAL", "40"))
 WEEKS = int(os.environ.get("CINEMA_WEEKS", "8"))
 LANGUAGES = {x.strip() for x in os.environ.get("CINEMA_LANGUAGES", "en").split(",") if x.strip()}
@@ -63,25 +63,34 @@ in_cinemas = []
 for page in range(1, 8):
     for m in seerr(f"/discover/movies?page={page}&sortBy=popularity.desc"
                    f"&primaryReleaseDateGte={since}&primaryReleaseDateLte={today}")["results"]:
-        if m.get("posterPath") and m.get("voteCount", 0) >= 10 and (not LANGUAGES or m.get("originalLanguage") in LANGUAGES):
+        if m.get("posterPath") and m.get("title") and m.get("releaseDate") and (m.get("voteCount") or 0) >= 10 and (not LANGUAGES or m.get("originalLanguage") in LANGUAGES):
             in_cinemas.append(m)
 
 wanted = {}
+unsure = set()  # couldn't be looked up this time: a trailer that's already here stays
 for m in in_cinemas:
     if len(wanted) >= TOTAL:
         break
     name = f"{safe(m['title'])} ({m['releaseDate'][:4]}).mp4"
     if name in wanted:
         continue
-    info = seerr(f"/movie/{m['id']}")
+    try:
+        info = seerr(f"/movie/{m['id']}")
+    except (OSError, ValueError) as e:
+        print("couldn't look up", name, f"({e})", flush=True)
+        unsure.add(name)
+        continue
     # Feature films only (TMDB also lists game promos and shorts as "movies").
     if (info.get("runtime") or 0) < 60:
         continue
-    vids = [v for v in info.get("relatedVideos", []) if v["site"] == "YouTube" and v["type"] == "Trailer"]
+    vids = [v for v in info.get("relatedVideos") or [] if v.get("site") == "YouTube" and v.get("type") == "Trailer" and v.get("url")]
     if not vids:
         continue
-    vids.sort(key=lambda v: ("official trailer" not in v["name"].lower(), "teaser" in v["name"].lower()))
+    vids.sort(key=lambda v: ("official trailer" not in (v.get("name") or "").lower(), "teaser" in (v.get("name") or "").lower()))
     wanted[name] = vids[0]["url"]
+
+if not wanted:
+    sys.exit("no movies found (is Seerr reachable, and CINEMA_LANGUAGES right?); nothing changed")
 
 for name, url in wanted.items():
     if os.path.exists(os.path.join(DIR, name)):
@@ -93,7 +102,7 @@ for name, url in wanted.items():
 # Left the cinemas (or a download that failed halfway): delete.
 for f in os.listdir(DIR):
     p = os.path.join(DIR, f)
-    if os.path.isfile(p) and f not in wanted:
+    if os.path.isfile(p) and f not in wanted and f not in unsure:
         print("removing", f, flush=True)
         os.remove(p)
 print("in cinemas:", len(wanted), "· on disk:", len([f for f in os.listdir(DIR) if f.endswith(".mp4")]), flush=True)

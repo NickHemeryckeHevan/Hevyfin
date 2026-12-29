@@ -115,6 +115,9 @@ class _PanelState extends State<_Panel> {
     });
   }
 
+  /// The last key came from a real keyboard.
+  bool _typed = false;
+
   /// A keyboard plugged into the TV types here too while this is open.
   KeyEventResult _key(FocusNode _, KeyEvent e) {
     if (e is KeyUpEvent) return KeyEventResult.ignored;
@@ -123,15 +126,20 @@ class _PanelState extends State<_Panel> {
       _back();
       return KeyEventResult.handled;
     }
+    // Enter after typing on a real keyboard is done; from a remote that sends Enter for OK it
+    // presses the key it's on.
     if (k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter) {
-      _done();
+      if (!_typed) return KeyEventResult.ignored;
+      if (e is KeyDownEvent) _done();
       return KeyEventResult.handled;
     }
     final c = e.character;
     if (c != null && c.isNotEmpty && c.codeUnitAt(0) >= 32 && c.codeUnitAt(0) != 127) {
+      _typed = true;
       _set(_text + c);
       return KeyEventResult.handled;
     }
+    _typed = false; // arrows: the remote
     return KeyEventResult.ignored;
   }
 

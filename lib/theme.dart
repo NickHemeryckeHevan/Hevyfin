@@ -60,6 +60,7 @@ abstract final class Hy {
       outlinedButtonTheme: OutlinedButtonThemeData(style: _tvFocus(t.outlinedButtonTheme.style!)),
       textButtonTheme: TextButtonThemeData(style: _tvFocus(t.textButtonTheme.style!)),
       iconButtonTheme: IconButtonThemeData(style: _tvFocus(t.iconButtonTheme.style!)),
+      floatingActionButtonTheme: const FloatingActionButtonThemeData(focusColor: Colors.white),
     );
   }
 

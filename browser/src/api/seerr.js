@@ -1,11 +1,17 @@
 // Seerr, through the page's own server (/seerr): the browser keeps its session cookie, which
 // goes along by itself (port of lib/api/seerr.dart). Signed in with the Jellyfin account.
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { auth } from './jellyfin.js'
 
 const base = `${location.origin}/seerr/api/v1`
 
 /** Seerr answers for this browser's sign-in. */
 export const seerrReady = ref(false)
+/** Runs [fn] once Seerr is signed in: now, or when the check after a reload comes back. */
+export const whenReady = (fn) => watch(seerrReady, (on) => void (on && fn()), { immediate: true })
+
+// Counts sign-ins and sign-outs, so a check begun before one doesn't undo it.
+let turn = 0
 
 export class SeerrError extends Error {
   constructor(message, status) {
@@ -15,10 +21,11 @@ export class SeerrError extends Error {
 }
 
 async function send(method, path, { query = {}, body } = {}) {
-  // Seerr rejects '+' for spaces, so the query is encoded by hand.
+  // Seerr rejects '+' for spaces, and !'()* as they are, so the query is encoded by hand.
+  const encode = (v) => encodeURIComponent(v).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
   const q = Object.entries(query)
     .filter(([, v]) => v !== null && v !== undefined)
-    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+    .map(([k, v]) => `${k}=${encode(v)}`)
     .join('&')
   const r = await fetch(`${base}${path}${q ? `?${q}` : ''}`, {
     method,
@@ -37,24 +44,33 @@ async function send(method, path, { query = {}, body } = {}) {
 }
 
 export async function login(username, password) {
+  turn++
   await send('POST', '/auth/jellyfin', { body: { username, password } })
+  turn++
   seerrReady.value = true
 }
 
 /** Ends this browser's Seerr session (one browser holds one sign-in for every profile). */
 export async function logout() {
+  turn++
   seerrReady.value = false
   try {
     await send('POST', '/auth/logout', { body: {} })
   } catch {}
 }
 
+const plainId = (id) => String(id || '').replaceAll('-', '').toLowerCase()
+
+/** Whether the browser's Seerr session works and is this profile's (a failed sign-out can leave another's). */
 export async function check() {
+  const mine = ++turn
   try {
-    await send('GET', '/auth/me')
-    seerrReady.value = true
+    const me = await send('GET', '/auth/me')
+    if (mine !== turn) return seerrReady.value
+    if (me?.jellyfinUserId && plainId(me.jellyfinUserId) !== plainId(auth.userId)) await logout()
+    else seerrReady.value = true
   } catch {
-    seerrReady.value = false
+    if (mine === turn) seerrReady.value = false
   }
   return seerrReady.value
 }

@@ -9,13 +9,14 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
 
 import '../../api/jellyfin.dart';
+import '../../api/languages.dart';
 import '../../state/app_state.dart';
 import '../../state/device.dart';
 import '../../state/free_tv.dart';
 import '../../state/live.dart';
 import '../../state/live_store.dart';
 import '../../theme.dart';
-import '../player.dart' show TracksSheet, mpvLangs, langMatches, ensureAudio, currentAid;
+import '../player.dart' show TracksSheet, ensureAudio, currentAid, showTracks;
 import '../widgets/common.dart' show formatRuntime;
 import '../widgets/live_bumpers.dart';
 import '../widgets/screensaver.dart';
@@ -373,13 +374,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> with WidgetsBindingObse
     _sheetOpen = true;
     final aid = await currentAid(_player);
     if (!mounted) return;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Hy.surface,
-      isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: 760),
-      builder: (_) => TracksSheet(player: _player, external: _externalSubs, aid: aid),
-    ).whenComplete(() => _sheetOpen = false);
+    showTracks(context, (_) => TracksSheet(player: _player, external: _externalSubs, aid: aid)).whenComplete(() => _sheetOpen = false);
   }
 
   /// OK on the remote, or a tap: pause the movie, skip trailers and breaks, else show what's on.
@@ -394,16 +389,28 @@ class _LivePlayerPageState extends State<LivePlayerPage> with WidgetsBindingObse
     }
   }
 
+  bool _okDown = false;
+
   KeyEventResult _onKey(FocusNode _, KeyEvent e) {
     final k = e.logicalKey;
     final ok = k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.gameButtonA;
     // Holding OK: subtitles and audio.
     if (e is KeyRepeatEvent && ok) {
+      _okDown = false;
       _tracks();
       return KeyEventResult.handled;
     }
+    // A short press counts when it's let go, so holding doesn't pause the film first.
+    if (ok) {
+      if (e is KeyDownEvent) _okDown = true;
+      if (e is KeyUpEvent && _okDown) {
+        _okDown = false;
+        _ok();
+      }
+      return KeyEventResult.handled;
+    }
     if (e is! KeyDownEvent) return KeyEventResult.ignored;
-    if (ok || k == LogicalKeyboardKey.mediaPlayPause || k == LogicalKeyboardKey.space) {
+    if (k == LogicalKeyboardKey.mediaPlayPause || k == LogicalKeyboardKey.space) {
       _ok();
       return KeyEventResult.handled;
     }
@@ -565,7 +572,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> with WidgetsBindingObse
         : null;
     final controls = _banner || _ended || _error != null;
     return [
-      GestureDetector(behavior: HitTestBehavior.opaque, onTap: _banner ? _hideBanner : _showBanner, onLongPress: _tracks),
+      if (on) GestureDetector(behavior: HitTestBehavior.opaque, onTap: _banner ? _hideBanner : _showBanner, onLongPress: _tracks),
       if (on && _private && _banner && s.kind == StepKind.program)
         Center(
           child: Row(

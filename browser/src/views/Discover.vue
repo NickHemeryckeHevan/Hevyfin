@@ -8,6 +8,7 @@ import SeerrCard from '../components/SeerrCard.vue'
 import Pic from '../components/Pic.vue'
 import DiscoverConnect from '../components/DiscoverConnect.vue'
 import * as seerr from '../api/seerr.js'
+import { pager } from '../lib/pages.js'
 
 const TABS = { trending: 'Trending', movies: 'Movies', shows: 'Shows', upcoming: 'Coming Soon', requests: 'My Requests' }
 const route = useRoute()
@@ -15,12 +16,9 @@ const router = useRouter()
 const tab = computed(() => (TABS[route.query.tab] ? route.query.tab : 'trending'))
 const genre = ref(null)
 const genres = ref([])
-const items = ref([])
-const loading = ref(false)
-const error = ref('')
 const requests = ref(null)
 const end = ref(null)
-let page = 0, done = false, seen = new Set(), run = 0, watcher
+let watcher
 document.title = 'New & Popular · Hevyfin'
 
 const pick = (t) => router.replace({ query: t === 'trending' ? {} : { tab: t } })
@@ -43,27 +41,10 @@ function load(p) {
   return upcoming(p)
 }
 
-async function more() {
-  if (loading.value || done || tab.value === 'requests') return
-  const mine = run
-  loading.value = true
-  try {
-    const next = await load(page + 1)
-    if (mine !== run) return
-    page++
-    if (!next.length || page >= 10) done = true
-    for (const m of next) {
-      const key = seerr.mediaType(m) + m.id
-      if (!seen.has(key)) seen.add(key), items.value.push(m)
-    }
-    error.value = ''
-  } catch (e) {
-    if (mine === run) error.value = e.message
-  }
-  if (mine === run) loading.value = false
-  // Still room on the screen: the next page straight away.
-  if (mine === run && !done && end.value && end.value.getBoundingClientRect().top < innerHeight + 600) more()
-}
+const { items, loading, error, more, reset } = pager(load, {
+  key: (m) => seerr.mediaType(m) + m.id,
+  room: () => end.value && end.value.getBoundingClientRect().top < innerHeight + 600,
+})
 
 async function loadRequests() {
   requests.value = null
@@ -77,16 +58,6 @@ async function loadGenres(type) {
   genres.value = await seerr.genres(type).catch(() => [])
 }
 
-function reset() {
-  run++
-  page = 0
-  done = false
-  seen = new Set()
-  items.value = []
-  loading.value = false
-  error.value = ''
-}
-
 watch([tab, () => seerr.seerrReady.value], ([t, ready], old) => {
   if (!ready) return
   if (!old || t !== old[0]) genre.value = null
@@ -96,6 +67,7 @@ watch([tab, () => seerr.seerrReady.value], ([t, ready], old) => {
   more()
 }, { immediate: true })
 watch(genre, () => {
+  if (tab.value === 'requests') return
   reset()
   more()
 })
@@ -103,7 +75,7 @@ watch(genre, () => {
 watch(end, (el) => {
   watcher?.disconnect()
   if (!el) return
-  watcher = new IntersectionObserver((e) => e[0].isIntersecting && more(), { rootMargin: '800px 0px' })
+  watcher = new IntersectionObserver((e) => e[0].isIntersecting && !error.value && more(), { rootMargin: '800px 0px' })
   watcher.observe(el)
 })
 onBeforeUnmount(() => watcher?.disconnect())
@@ -153,8 +125,8 @@ const link = (r) => (r.details && seerr.status(r.details) === 5 && seerr.jellyfi
     </template>
 
     <template v-else>
-      <p v-if="error && !items.length" class="empty danger">{{ error }} <button class="btn flat" @click="more">Try again</button></p>
       <div class="grid"><SeerrCard v-for="m in items" :key="seerr.mediaType(m) + m.id" :media="m" class="fill" /></div>
+      <p v-if="error" class="empty danger">{{ error }} <button class="btn flat" @click="more">Try again</button></p>
       <div ref="end" class="end"><span v-if="loading" class="spinner" /></div>
     </template>
   </main>

@@ -49,7 +49,41 @@ class Marathon {
 class LiveStore extends ChangeNotifier {
   final AppState app;
   LiveStore(this.app) {
+    _user = app.client?.session?.userId ?? '';
     _loadMarathons();
+    app.addListener(_onApp);
+  }
+
+  String _user = '';
+
+  /// Someone else is watching: nothing of the one before stays, neither their library's
+  /// schedules nor their marathons.
+  void _onApp() {
+    final now = app.client?.session?.userId ?? '';
+    if (now == _user) return;
+    _user = now;
+    final used = pool != null || loading;
+    pool = null;
+    loading = false;
+    error = null;
+    _fetched = null;
+    _synced = null;
+    _busy = null;
+    _screenings.clear();
+    _channels.clear();
+    prompted.clear();
+    _loadMarathons();
+    // Told while the app's own listeners run: pages hear it right after.
+    scheduleMicrotask(() {
+      notifyListeners();
+      if (used && now.isNotEmpty) ensure();
+    });
+  }
+
+  @override
+  void dispose() {
+    app.removeListener(_onApp);
+    super.dispose();
   }
 
   Pool? pool;
@@ -69,7 +103,13 @@ class LiveStore extends ChangeNotifier {
 
   /// Fetches the library (at most every few hours) and makes sure today's and tomorrow's
   /// schedules exist.
-  Future<void> ensure() => _busy ??= _ensure().whenComplete(() => _busy = null);
+  Future<void> ensure() {
+    if (_busy case final b?) return b;
+    late final Future<void> job;
+    return _busy = job = _ensure().whenComplete(() {
+      if (identical(_busy, job)) _busy = null;
+    });
+  }
 
   Future<void> _ensure() async {
     // Pages call this from initState: don't notify in the middle of a build.
@@ -79,7 +119,10 @@ class LiveStore extends ChangeNotifier {
       if (pool == null || _fetched == null || now.difference(_fetched!) > const Duration(hours: 3)) {
         loading = true;
         notifyListeners();
-        pool = await _fetchPool();
+        final who = _user;
+        final got = await _fetchPool();
+        if (who != _user) return;
+        pool = got;
         _fetched = now;
       }
       error = null;
@@ -259,9 +302,20 @@ class LiveStore extends ChangeNotifier {
   static String _encode(List<Marathon> list) => jsonEncode([for (final m in list) m.toJson()]);
 
   /// The local copy, so the TV knows its marathons even when the server is briefly away.
-  void _loadMarathons() => marathons = _decode(app.prefs.getString('live.marathons'));
+  void _loadMarathons() {
+    // (kept under one name for everyone until 1.1.0: whose they were isn't known, unless
+    // there's only one person here; the server has everyone's own)
+    final old = app.prefs.getString('live.marathons');
+    if (old != null && _user.isNotEmpty) {
+      if (app.profiles.length < 2 && app.prefs.getString(_marathonKey) == null) app.prefs.setString(_marathonKey, old);
+      app.prefs.remove('live.marathons');
+    }
+    marathons = _decode(app.prefs.getString(_marathonKey));
+  }
 
-  void _saveMarathons() => app.prefs.setString('live.marathons', _encode(marathons));
+  String get _marathonKey => 'live.marathons.$_user';
+
+  void _saveMarathons() => app.prefs.setString(_marathonKey, _encode(marathons));
 
   DateTime? _synced;
 
@@ -272,6 +326,7 @@ class LiveStore extends ChangeNotifier {
     if (c == null || (!force && _synced != null && DateTime.now().difference(_synced!) < const Duration(minutes: 1))) return;
     try {
       final raw = await c.sharedPref('marathons');
+      if (c.userId != _user) return;
       _synced = DateTime.now();
       final remote = _decode(raw);
       // First run after the update: marathons planned on this TV move to the server.

@@ -101,7 +101,8 @@ class _Universe extends StatelessWidget {
 
   Widget _row(Map<String, dynamic> s, String? title, Color accent) => switch (s['type']) {
     'timeline' => _Timeline(d, accent, story: story, title: title),
-    'groups' => _Groups(d, accent, title: title),
+    // An older app doesn't know the style and shows the arcs' posters.
+    'groups' => s['style'] == 'episodes' ? _EpisodeRows(d, accent, title: title) : _Groups(d, accent, title: title),
     'heroes' => _Heroes(d, accent, title: title),
     'missing' => _Elsewhere(d.box, accent, upcoming: false, title: title, items: (s['items'] as List?)?.whereType<Map>().toList()),
     'upcoming' => _Elsewhere(d.box, accent, upcoming: true, title: title, items: (s['items'] as List?)?.whereType<Map>().toList()),
@@ -514,19 +515,42 @@ class _RingPainter extends CustomPainter {
 
 /// The titles as a path: posters on a line, watched ones lit, the next one ringed; in
 /// release or story order.
-class _Timeline extends StatelessWidget {
+class _Timeline extends StatefulWidget {
   final _Data d;
   final Color accent;
   final bool story;
   final String? title;
   const _Timeline(this.d, this.accent, {required this.story, this.title});
   @override
+  State<_Timeline> createState() => _TimelineState();
+}
+
+class _TimelineState extends State<_Timeline> {
+  static const _w = 132.0;
+
+  // Opens on what's next, and stays where it's scrolled to when the page redraws.
+  late final _scroll = ScrollController(initialScrollOffset: _offset());
+  double _offset() => max(0, (widget.d.stops.indexWhere((s) => !s.played) - 1) * _w);
+
+  @override
+  void didUpdateWidget(_Timeline old) {
+    super.didUpdateWidget(old);
+    if (old.story != widget.story && _scroll.hasClients) _scroll.jumpTo(_offset().clamp(0, _scroll.position.maxScrollExtent));
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final _Timeline(:d, :accent, :story, :title) = widget;
     final hasStory = d.spread || d.films.any((m) => m.storyPlace(d.box.name) != null);
     final stops = d.stops;
     final next = stops.where((s) => !s.played).firstOrNull;
-    final ni = next == null ? 0 : stops.indexOf(next);
-    const w = 132.0;
+    const w = _w;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -557,7 +581,7 @@ class _Timeline extends StatelessWidget {
         SizedBox(
           height: 300,
           child: ListView.builder(
-            controller: ScrollController(initialScrollOffset: max(0, (ni - 1) * w)),
+            controller: _scroll,
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.only(right: pagePadding(context)),
             itemCount: stops.length,
@@ -708,6 +732,100 @@ class _Groups extends StatelessWidget {
           const SizedBox(height: 14),
         ],
       ],
+    );
+  }
+}
+
+/// Every arc (season, cut) as a row of its own, its episodes side by side; a chapter's name goes above its first row.
+class _EpisodeRows extends StatelessWidget {
+  final _Data d;
+  final Color accent;
+  final String? title;
+  const _EpisodeRows(this.d, this.accent, {this.title});
+  @override
+  Widget build(BuildContext context) {
+    final stops = d.stops.where((s) => s.isPart).toList();
+    if (stops.isEmpty) return const SizedBox.shrink();
+    final w = Device.isTv ? 260.0 : (isNarrow(context) ? 190.0 : 240.0);
+    final chapters = {for (final s in stops) s.group}.length > 1;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (title != null) _UHeading(title!, accent),
+        for (final (n, s) in stops.indexed) ...[
+          if (chapters && s.group != null && (n == 0 || stops[n - 1].group != s.group))
+            Padding(
+              padding: EdgeInsets.only(top: n == 0 ? 4 : 22, bottom: 8),
+              child: Text(
+                s.group!.toUpperCase(),
+                style: TextStyle(color: accent, fontWeight: FontWeight.w800, letterSpacing: 2.5, fontSize: 13),
+              ),
+            ),
+          Padding(
+            padding: EdgeInsets.only(top: 6, bottom: 10, right: pagePadding(context)),
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  '${s.parts.where((e) => e.played).length} of ${s.parts.length} watched',
+                  style: const TextStyle(color: Hy.textDim, fontSize: 12.5),
+                ),
+              ],
+            ),
+          ),
+          _EpisodeRow(s, d.box.id, width: w, key: ValueKey(s.parts.first.id)),
+          const SizedBox(height: 14),
+        ],
+      ],
+    );
+  }
+}
+
+class _EpisodeRow extends StatefulWidget {
+  final Stop stop;
+  final String box;
+  final double width;
+  const _EpisodeRow(this.stop, this.box, {super.key, required this.width});
+  @override
+  State<_EpisodeRow> createState() => _EpisodeRowState();
+}
+
+class _EpisodeRowState extends State<_EpisodeRow> {
+  static const _gap = 12.0;
+
+  // Opens on the episode to watch next.
+  late final _scroll = ScrollController(
+    initialScrollOffset: widget.stop.played ? 0 : max(0, widget.stop.parts.indexOf(widget.stop.nextPart)) * (widget.width + _gap),
+  );
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final eps = widget.stop.parts;
+    return SizedBox(
+      height: widget.width * 9 / 16 + 56,
+      child: ListView.separated(
+        controller: _scroll,
+        scrollDirection: Axis.horizontal,
+        clipBehavior: Clip.none,
+        padding: EdgeInsets.only(right: pagePadding(context)),
+        itemCount: eps.length,
+        separatorBuilder: (_, _) => const SizedBox(width: _gap),
+        itemBuilder: (context, i) => LandscapeCard(
+          eps[i],
+          width: widget.width,
+          ofShow: true,
+          onTap: () => context.push('/play/${eps[i].id}?in=${widget.box}'),
+        ),
+      ),
     );
   }
 }
@@ -967,7 +1085,7 @@ class _Elsewhere extends StatelessWidget {
     final heading = title ?? (upcoming ? 'Coming soon' : 'Not in your library yet');
     return FutureBuilder<List<(SeerrMedia, DateTime?)>>(
       // Kept across rebuilds (switching the order, a hover), or the posters load again each time.
-      future: _loaded['${box.id}:$upcoming:${wanted.map((w) => w.$2).join(',')}'] ??= Future.wait([
+      future: _loaded['${jf(context).userId}:${context.select<AppState, int>((a) => a.revision)}:${box.id}:$upcoming:${wanted.map((w) => w.$2).join(',')}'] ??= Future.wait([
         for (final (kind, id, date) in wanted.take(30)) seerr.details(kind, id).then<(SeerrMedia, DateTime?)?>((m) => (m, date)).catchError((_) => null),
       ]).then((l) => l.whereType<(SeerrMedia, DateTime?)>().toList()),
       builder: (context, snap) {

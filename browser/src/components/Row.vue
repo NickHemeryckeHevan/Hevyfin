@@ -3,6 +3,7 @@
 // scrolled to), shows its last contents at once when it has them, and hides when it's empty.
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
+import { auth } from '../api/jellyfin.js'
 import { cached, keep } from '../state/rows.js'
 
 const props = defineProps({
@@ -21,9 +22,10 @@ const strip = ref(null)
 let seen
 
 async function fill() {
+  const who = auth.userId
   try {
     const got = await props.load()
-    if (props.cacheKey) keep(props.cacheKey, got)
+    if (props.cacheKey) keep(props.cacheKey, got, who)
     items.value = got
   } catch {
     failed.value = true

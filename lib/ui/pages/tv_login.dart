@@ -26,12 +26,29 @@ class _TvLoginPageState extends State<TvLoginPage> {
   final _server = TextEditingController();
 
   /// No server known yet (first start): ask for its address before asking for a code.
-  bool get _needServer => _app.server.isEmpty;
+  bool get _needServer => _app.server.isEmpty || _changing;
+
+  /// "Change server" was pressed (a typo, a new address), and an address is being tried.
+  bool _changing = false, _trying = false;
+  String? _serverError;
 
   Future<void> _setServer() async {
-    if (normalizeServer(_server.text).isEmpty) return;
-    await _app.setServers(_server.text, '');
-    _start();
+    if (normalizeServer(_server.text).isEmpty || _trying) return;
+    setState(() {
+      _trying = true;
+      _serverError = null;
+    });
+    try {
+      // Kept only once it answers, so a typo can be put right here.
+      await _app.reachable(server: _server.text, fallback: '');
+      await _app.setServers(_server.text, '');
+      _changing = false;
+    } catch (_) {
+      _serverError = "No Jellyfin server answers there. Check the address and the port.";
+    }
+    if (!mounted) return;
+    setState(() => _trying = false);
+    if (_serverError == null) _start();
   }
 
   @override
@@ -113,6 +130,16 @@ class _TvLoginPageState extends State<TvLoginPage> {
                     runSpacing: 14,
                     children: [
                       OutlinedButton.icon(onPressed: _start, icon: const Icon(Icons.refresh_rounded), label: const Text('New code')),
+                      if (!_needServer)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            _poll?.cancel();
+                            _server.text = _app.server;
+                            setState(() => _changing = true);
+                          },
+                          icon: const Icon(Icons.dns_rounded),
+                          label: const Text('Change server'),
+                        ),
                       if (_app.adding)
                         OutlinedButton.icon(onPressed: () => _app.startAdding(false), icon: const Icon(Icons.close_rounded), label: const Text('Cancel')),
                       OutlinedButton.icon(
@@ -144,8 +171,13 @@ class _TvLoginPageState extends State<TvLoginPage> {
                               decoration: const InputDecoration(hintText: 'http://jellyfin.local:8096'),
                               onSubmitted: (_) => _setServer(),
                             ),
+                            if (_serverError != null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Text(_serverError!, style: const TextStyle(color: Hy.danger)),
+                              ),
                             const SizedBox(height: 14),
-                            FilledButton(onPressed: _setServer, child: const Text('Connect')),
+                            FilledButton(onPressed: _setServer, child: Text(_trying ? 'Connecting…' : 'Connect')),
                           ],
                         ),
                       )

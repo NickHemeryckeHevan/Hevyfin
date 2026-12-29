@@ -21,7 +21,7 @@ How collections work in the app, and how to make your own by hand or with `unive
 
 - Python 3.10 or newer. No packages, except Pillow for the poster scripts (`pip install pillow`).
 - For the trailer scripts: podman or docker (they run yt-dlp in a container), or `yt-dlp` on
-  your PATH with `CONTAINER=none`.
+  your PATH with `CONTAINER=none` (then `ffmpeg` too: yt-dlp joins picture and sound with it).
 - For `credits-scenes.py`: podman or docker (it uses the ffmpeg in Jellyfin's own image), or
   `ffmpeg` on your PATH with `CONTAINER=none`.
 - For the trailer scripts: [Seerr](https://github.com/seerr-team/seerr) (or Jellyseerr), for TMDB
@@ -35,13 +35,19 @@ Copy this folder somewhere, for example `/opt/hevyfin-server`. Keep `universes.p
 Put your settings in one file that only root can read, for example `/etc/hevyfin/hevyfin.env`:
 
 ```sh
+# Jellyfin: Dashboard > API keys
 JELLYFIN_URL=http://127.0.0.1:8096
-JELLYFIN_API_KEY=your-jellyfin-api-key   # Dashboard > API keys
+JELLYFIN_API_KEY=your-jellyfin-api-key
+# Seerr: Settings > General
 SEERR_URL=http://127.0.0.1:5055
-SEERR_API_KEY=your-seerr-api-key         # Seerr: Settings > General
-CINEMA_DIR=/data/media/Cinema            # the Cinema folder on this machine, see below
-CONTAINER=podman                         # or docker, or none
+SEERR_API_KEY=your-seerr-api-key
+# The Cinema folder on this machine, see below
+CINEMA_DIR=/data/media/Cinema
+# podman, docker or none
+CONTAINER=podman
 ```
+
+Keep comments on lines of their own: systemd reads anything after a value as part of it.
 
 ```sh
 sudo install -d -m 0755 /etc/hevyfin
@@ -72,7 +78,7 @@ sudo install -m 0600 hevyfin.env /etc/hevyfin/hevyfin.env
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MEDIA_DIR` | (required with a container) | The host folder that Jellyfin sees as `MEDIA_MOUNT`. |
-| `MEDIA_MOUNT` | `/media` | That folder's path inside Jellyfin. File paths in Jellyfin start with it. |
+| `MEDIA_MOUNT` | `/media` | That folder's path inside Jellyfin. File paths in Jellyfin start with it. Is Jellyfin installed without a container? Then it's the same folder as `MEDIA_DIR`. |
 | `OUT` | `./credits-sheets` | Where the contact sheets go. |
 | `CONTAINER` | `podman` | `podman`, `docker` or `none`. |
 | `FFMPEG_IMAGE` | `docker.io/jellyfin/jellyfin:latest` | The image whose ffmpeg is used. |
@@ -88,7 +94,7 @@ sudo install -m 0600 hevyfin.env /etc/hevyfin/hevyfin.env
 | `CINEMA_WEEKS` | `8` | cinema-trailers: released this many weeks ago or less counts as "in cinemas". |
 | `CINEMA_LANGUAGES` | `en` | cinema-trailers: original languages to keep, e.g. `en,fr`. Empty: any. |
 | `STATE_DIR` | `/var/lib/hevyfin-trailers` | library-trailers: remembers failed downloads (retried after a week). |
-| `CONTAINER` | `podman` | `podman`, `docker` or `none` (yt-dlp from your PATH). |
+| `CONTAINER` | `podman` | `podman`, `docker` or `none` (yt-dlp and ffmpeg from your PATH). |
 | `YTDLP_IMAGE` | `docker.io/jauderho/yt-dlp:latest` | The yt-dlp image. |
 
 **art/\*.py**
@@ -108,6 +114,10 @@ Cinema/
   Library/    movie-<tmdb>.mp4 and tv-<tmdb>.mp4 (library-trailers.py)
               the Trailer button on a title's page plays these
 ```
+
+On a system with SELinux (Fedora and the like), the container gives these two folders the label
+that lets containers read them (`:z`). A network share that can't hold labels refuses that:
+use `CONTAINER=none` there.
 
 The app finds the videos by their path, so keep the names `Cinema`, `Trailers` and `Library`.
 You can also put trailers of your own in `Cinema/Trailers/`. `cinema-trailers.py` deletes

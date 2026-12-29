@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/seerr.dart';
 import '../../state/app_state.dart';
+import '../../state/device.dart';
 import '../../theme.dart';
 import '../shell.dart';
 import '../widgets/common.dart';
@@ -63,10 +64,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
               runSpacing: 8,
               children: [
                 for (final t in _Tab.values)
-                  ChoiceChip(
-                    label: Text(t.label),
+                  _Choice(
+                    t.label,
                     selected: _tab == t,
-                    onSelected: (_) => setState(() {
+                    onTap: () => setState(() {
                       _tab = t;
                       _genre = null;
                     }),
@@ -119,28 +120,54 @@ class _GenreChips extends StatelessWidget {
       key: ValueKey(type),
       loading: const SizedBox(height: 50),
       load: () => context.read<AppState>().seerr!.genres(type),
-      builder: (context, genres) => SizedBox(
-        height: 50,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.fromLTRB(pad - 4, 10, pad, 0),
-          children: [
-            for (final g in [SeerrGenre(-1, 'All'), ...genres])
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: FilterChip(
-                  label: Text(g.name),
-                  selected: g.id == -1 ? selected == null : selected == g.id,
-                  onSelected: (_) => onSelected(g.id == -1 ? null : g.id),
-                  backgroundColor: Colors.transparent,
-                  side: const BorderSide(color: Hy.border),
-                ),
-              ),
-          ],
-        ),
-      ),
+      builder: (context, genres) {
+        final chips = [
+          for (final g in [const SeerrGenre(-1, 'All'), ...genres])
+            _Choice(
+              g.name,
+              small: true,
+              selected: g.id == -1 ? selected == null : selected == g.id,
+              onTap: () => onSelected(g.id == -1 ? null : g.id),
+            ),
+        ];
+        // A TV shows every genre at once: nothing to scroll sideways through with a remote.
+        if (Device.isTv) {
+          return Padding(
+            padding: EdgeInsets.fromLTRB(pad - 4, 14, pad, 0),
+            child: Wrap(spacing: 8, runSpacing: 8, children: chips),
+          );
+        }
+        return SizedBox(
+          height: 50,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.fromLTRB(pad - 4, 10, pad, 0),
+            children: [for (final c in chips) Padding(padding: const EdgeInsets.only(right: 6), child: c)],
+          ),
+        );
+      },
     );
   }
+}
+
+/// A tab or genre to pick: a chip, and on a TV a pill that turns white under the remote.
+class _Choice extends StatelessWidget {
+  final String label;
+  final bool selected, small;
+  final VoidCallback onTap;
+  const _Choice(this.label, {required this.selected, required this.onTap, this.small = false});
+  @override
+  Widget build(BuildContext context) => Device.isTv
+      ? Pill(label: label, selected: selected, onTap: onTap)
+      : small
+      ? FilterChip(
+          label: Text(label),
+          selected: selected,
+          onSelected: (_) => onTap(),
+          backgroundColor: Colors.transparent,
+          side: const BorderSide(color: Hy.border),
+        )
+      : ChoiceChip(label: Text(label), selected: selected, onSelected: (_) => onTap());
 }
 
 /// Grid that loads the next page when you near the bottom.
@@ -165,16 +192,19 @@ class _PagedGridState extends State<_PagedGrid> {
   }
 
   Future<void> _more() async {
-    if (_loading || _done) return;
-    setState(() => _loading = true);
+    if (_loading || _done || !mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final next = await widget.load(_page + 1);
+      if (!mounted) return;
       _page++;
       if (next.isEmpty || _page >= 10) _done = true;
       for (final m in next) {
         if (_seen.add('${m.mediaType}${m.tmdbId}')) _items.add(m);
       }
-      _error = null;
     } catch (e) {
       _error = e;
     }
@@ -197,7 +227,8 @@ class _PagedGridState extends State<_PagedGrid> {
               crossAxisSpacing: 10,
             ),
             delegate: SliverChildBuilderDelegate((context, i) {
-              if (i >= _items.length - 8) WidgetsBinding.instance.addPostFrameCallback((_) => _more());
+              // (after an error only on request, or a server that's down is asked without end)
+              if (i >= _items.length - 8 && _error == null) WidgetsBinding.instance.addPostFrameCallback((_) => _more());
               return SeerrCard(_items[i]);
             }, childCount: _items.length),
           ),
@@ -205,7 +236,15 @@ class _PagedGridState extends State<_PagedGrid> {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.all(30),
-            child: Center(child: _loading ? const CircularProgressIndicator(color: Hy.orange) : const SizedBox(height: 30)),
+            child: Center(
+              child: _loading
+                  ? const CircularProgressIndicator(color: Hy.orange)
+                  : _error != null
+                  ? OutlinedButton(onPressed: _more, child: const Text("Couldn't load more. Try again"))
+                  : _items.isEmpty
+                  ? const Text('Nothing here right now.', style: TextStyle(color: Hy.textDim))
+                  : const SizedBox(height: 30),
+            ),
           ),
         ),
       ],

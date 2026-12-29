@@ -5,12 +5,13 @@
 // server; text subtitles are drawn here in the user's style. Resume, skip intro/recap, the
 // credits countdown into what's next (also along a universe's path), "Still watching?",
 // "Previously on", trickplay previews, keyboard, media keys and picture-in-picture.
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import * as jf from '../api/jellyfin.js'
 import { clock, displayTitle, episodeCode, isEpisode, isMovie, lastPlayed, played, progress as itemProgress, resumeAt, scenesOf } from '../lib/item.js'
 import { audioFor, audioStreams, deviceProfile, isTextSub, method, playingAudio, subtitleFor, subtitleStreams, trackName } from '../lib/playback.js'
+import { recovery } from '../lib/recover.js'
 import { cuesAt, loadCues } from '../lib/vtt.js'
 import { bump, prefs, say } from '../state/session.js'
 
@@ -46,13 +47,14 @@ const shown = ref(true)
 const fullscreen = ref(false)
 const hover = ref(null) // {x, t} over the seek bar
 let hideTimer, progressTimer, countdownTimer, recapTimer
-let reportedStart = false, autoAdvances = 0, leaving = false
+let reportedStart = false, autoAdvances = 0, leaving = false, run = 0
 const autoSkipped = new Set()
 const maxBitrate = () => (prefs.maxMbps > 0 ? prefs.maxMbps * 1e6 : null)
 
 // ---- starting ----
 
 async function start(id, at = null) {
+  const mine = ++run // another episode picked meanwhile, or the page closed: this one stops
   error.value = ''
   stopTimers()
   try {
@@ -66,9 +68,12 @@ async function start(id, at = null) {
     // The browser plays a file's default sound only: another language comes from the server.
     const want = trailer ? null : audioFor(inf, audioLang)
     if (want !== null) inf = await jf.playbackInfo(id, { profile, maxBitrate: maxBitrate(), audioIndex: want, transcode: true })
+    if (mine !== run) return
     const begin = at ?? (resumeAt(it) > 30 && (itemProgress(it) ?? 0) < 0.95 ? resumeAt(it) : 0)
     // Back to a show after a while: a reminder of where it was, before it plays.
     const rc = id === props.id && !trailer && isEpisode(it) ? await recapFor(it, begin > 0) : null
+    if (mine !== run) return
+    stopTimers()
 
     Object.assign(st, { pos: begin, dur: (it.RunTimeTicks || 0) / 1e7, waiting: true })
     item.value = it
@@ -88,44 +93,61 @@ async function start(id, at = null) {
     recap.value = rc
     document.title = `${trailer ? route.query.name || 'Trailer' : displayTitle(it)} · Hevyfin`
     await open(inf, begin, !rc)
+    if (mine !== run) return
     if (rc) startRecap()
     mediaSession()
 
     const s = subtitleFor(inf, subLang)
     if (s && !trailer) showSubtitle(s)
-    jf.trickplay(id, inf.source.Id).then((t) => (trick.value = t))
+    jf.trickplay(id, inf.source.Id).then((t) => mine === run && (trick.value = t))
     if (!trailer) {
-      jf.segments(id).then((s) => (segments.value = s.filter((x) => ['Intro', 'Recap', 'Outro'].includes(x.type))))
+      jf.segments(id).then((s) => mine === run && (segments.value = s.filter((x) => ['Intro', 'Recap', 'Outro'].includes(x.type))))
       findNext(it)
       progressTimer = setInterval(report, 10000)
     }
   } catch (e) {
-    error.value = e.message || String(e)
+    if (mine === run) error.value = e.message || String(e)
   }
+}
+
+/** After an error: from where it stopped. */
+async function retry() {
+  const at = st.pos
+  await stopReport()
+  start(props.id, at > 0 ? at : null)
 }
 
 /** Plays [inf]'s stream from [at] seconds. */
 async function open(inf, at, play = true) {
-  const v = video.value
+  const v = video.value, mine = run
   hls?.destroy()
   hls = null
   const url = jf.streamUrl(item.value.Id, inf)
   if (jf.isTranscode(inf)) {
     const { default: Hls } = await import('hls.js/light')
+    if (mine !== run) return
     if (Hls.isSupported()) {
-      hls = new Hls({ startPosition: at, maxBufferLength: 30, backBufferLength: 60, enableWorker: true })
-      hls.on(Hls.Events.ERROR, (_, d) => {
-        if (!d.fatal) return
-        if (d.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad()
-        else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError()
-        else error.value = `Playback stopped (${d.details})`
+      const h = (hls = new Hls({ startPosition: at, maxBufferLength: 30, backBufferLength: 60, enableWorker: true }))
+      // hls.js has already tried a piece for half a minute by the time a network error is fatal.
+      const netAgain = recovery(1), mediaAgain = recovery(3)
+      h.on(Hls.Events.ERROR, (_, d) => {
+        if (!d.fatal || h !== hls) return
+        const net = d.type === Hls.ErrorTypes.NETWORK_ERROR
+        // Without a playlist there's nothing to pick up again.
+        if (net && !d.details.startsWith('manifest') && netAgain(v.currentTime)) setTimeout(() => h === hls && h.startLoad(), 1000)
+        else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && mediaAgain(v.currentTime)) h.recoverMediaError()
+        else {
+          error.value = `Playback stopped (${d.details})`
+          h.destroy()
+          hls = null
+        }
       })
-      hls.loadSource(url)
-      hls.attachMedia(v)
+      h.loadSource(url)
+      h.attachMedia(v)
     } else v.src = url
   } else {
     v.src = url
-    v.addEventListener('loadedmetadata', () => (v.currentTime = at), { once: true })
+    v.addEventListener('loadedmetadata', () => mine === run && (v.currentTime = at), { once: true })
   }
   v.volume = st.volume
   if (play) v.play().catch(() => (st.paused = true))
@@ -168,8 +190,10 @@ function endRecap() {
 // ---- tracks ----
 
 async function showSubtitle(s) {
+  const mine = run
   try {
     const got = await loadCues(jf.subtitleUrl(item.value.Id, info.value, s.Index))
+    if (mine !== run) return
     sub.value = s.Index
     cues.value = got
   } catch (e) {
@@ -179,9 +203,10 @@ async function showSubtitle(s) {
 
 /** Plays on from here with another audio track, or a picture subtitle burnt in (or not). */
 async function reopen(audioIndex, burn) {
-  const at = video.value.currentTime, old = info.value
+  const at = video.value.currentTime, old = info.value, mine = run
   try {
     const inf = await jf.playbackInfo(item.value.Id, { profile: deviceProfile(maxBitrate()), maxBitrate: maxBitrate(), audioIndex, subtitleIndex: burn ?? -1, transcode: true })
+    if (mine !== run) return
     jf.endTranscode(old)
     info.value = inf
     audio.value = audioIndex
@@ -244,6 +269,7 @@ const title = computed(() => (trailer ? route.query.name || 'Trailer' : item.val
 const subtitle = computed(() => (trailer ? 'Trailer' : item.value && isEpisode(item.value) ? `${episodeCode(item.value)}  “${item.value.Name}”` : ''))
 
 function onTime() {
+  if (!info.value) return // stopped, or between two episodes
   const v = video.value
   st.pos = v.currentTime
   if (v.duration && isFinite(v.duration)) st.dur = v.duration
@@ -356,9 +382,15 @@ async function leave() {
 
 // ---- controls ----
 
+/** Someone is there: the controls show, and "Still watching?" starts counting again. */
 function poke() {
-  shown.value = true
   autoAdvances = 0
+  wake()
+}
+/** Browsers also send a mousemove when only the page under a still mouse changed. */
+const onMouse = (e) => (e.movementX || e.movementY) && poke()
+function wake() {
+  shown.value = true
   clearTimeout(hideTimer)
   hideTimer = setTimeout(() => (shown.value = panel.value !== null || video.value?.paused), 3000)
 }
@@ -482,7 +514,22 @@ onMounted(() => {
   start(props.id, Number.isFinite(t) && t > 0 ? t : null)
 })
 
+// On to another episode: the same player goes on, so full screen and the count stay.
+watch(() => props.id, (id) => {
+  stopReport() // unless playNext() did (the browser's own Back)
+  stopTimers()
+  video.value.pause()
+  hls?.destroy()
+  hls = null
+  leaving = false
+  next.value = panel.value = null
+  episodes.value = []
+  Object.assign(st, { pos: 0, dur: 0, waiting: true })
+  start(id)
+})
+
 onBeforeUnmount(() => {
+  run++
   removeEventListener('keydown', onKey)
   removeEventListener('pagehide', onPageHide)
   document.removeEventListener('fullscreenchange', onFullscreen)
@@ -496,9 +543,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="player" :class="{ hide: !shown && !panel && !st.paused }" @mousemove="poke" @click.self="toggle">
+  <div ref="root" class="player" :class="{ hide: !shown && !panel && !st.paused }" @mousemove="onMouse" @click.self="toggle">
     <video ref="video" class="video" playsinline @click="toggle(), poke()" @dblclick="toggleFullscreen" @timeupdate="onTime" @playing="onPlaying"
-           @pause="(st.paused = true), report(), poke()" @waiting="st.waiting = true" @canplay="st.waiting = false" @ended="onEnded"
+           @pause="(st.paused = true), report(), wake()" @waiting="st.waiting = true" @canplay="st.waiting = false" @ended="onEnded"
            @volumechange="st.muted = video.muted" />
 
     <div v-if="lines.length && !burnt" class="cues" :class="{ up: shown || st.paused }">
@@ -509,7 +556,7 @@ onBeforeUnmount(() => {
 
     <div v-if="error" class="error">
       <p>Couldn't play this: {{ error }}</p>
-      <div class="row-btns"><button class="btn" @click="start(id)">Try again</button><button class="btn ghost" @click="leave">Back</button></div>
+      <div class="row-btns"><button class="btn" @click="retry">Try again</button><button class="btn ghost" @click="leave">Back</button></div>
     </div>
 
     <!-- Controls -->

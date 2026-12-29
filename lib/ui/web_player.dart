@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
@@ -59,7 +61,7 @@ List<Cue> parseVtt(String body) {
 Future<List<Cue>> loadCues(String url) async {
   final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 20));
   if (res.statusCode != 200) throw 'Subtitles unavailable (${res.statusCode})';
-  return parseVtt(res.body);
+  return parseVtt(utf8.decode(res.bodyBytes, allowMalformed: true));
 }
 
 /// The subtitle line for the player's position.

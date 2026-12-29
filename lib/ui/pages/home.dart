@@ -231,7 +231,8 @@ class _GenreRows extends StatelessWidget {
   final int offset;
   const _GenreRows({required this.posterWidth, required this.posterHeight, required this.offset});
 
-  static List<Genre>? _shuffled;
+  /// One draw per person, shared by the rows of a page.
+  static (String, Future<List<Genre>>)? _shuffled;
 
   @override
   Widget build(BuildContext context) {
@@ -239,8 +240,8 @@ class _GenreRows extends StatelessWidget {
     return Loader<List<Genre>>(
       loading: const SizedBox.shrink(),
       load: () async {
-        if (offset == 0 || _shuffled == null) _shuffled = (await c.genres())..shuffle();
-        return _shuffled!.skip(offset).take(3).toList();
+        if (offset == 0 || _shuffled?.$1 != c.userId) _shuffled = (c.userId, c.genres().then((g) => [...g]..shuffle()));
+        return (await _shuffled!.$2).skip(offset).take(3).toList();
       },
       builder: (context, genres) => Column(
         children: [

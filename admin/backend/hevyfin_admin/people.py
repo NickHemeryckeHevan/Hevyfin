@@ -1,14 +1,44 @@
 """People: everyone's Hevyfin account and request rights."""
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, g, jsonify, request
 
 from .services import ServiceError, jellyfin, seerr
 
 bp = Blueprint("people", __name__)
+DAYS = {"Everyday", "Weekday", "Weekend", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
 REQUEST, AUTO_APPROVE, ADMIN = 32, 128, 2  # Seerr permission bits
 
 
 def J(method, path, **kw):
-    return jellyfin(method, path, session["token"], **kw)
+    return jellyfin(method, path, g.admin["token"], **kw)
+
+
+def _schedules(rows):
+    """[{DayOfWeek: "Everyday"|"Weekday"|"Monday"…, StartHour: 7, EndHour: 21.5}]. ValueError with what's wrong."""
+    out = []
+    for s in rows or []:
+        try:
+            day, start, end = s["DayOfWeek"], float(s["StartHour"]), float(s["EndHour"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("Fill in the days, from and until of every row of hours")
+        if day not in DAYS:
+            raise ValueError(f"{day} isn't a day")
+        if not 0 <= start < end <= 24:  # Jellyfin can't cross midnight in one row (NaN lands here too)
+            raise ValueError("Hours go from 0 to 24, and 'until' is later than 'from' (past midnight: use two rows)")
+        out.append({"DayOfWeek": day, "StartHour": start, "EndHour": end})
+    return out
+
+
+def _whole(value, least, what):
+    """A whole number, or None when left empty."""
+    if value is None or value == "":
+        return None
+    try:
+        n = int(value)
+        if n != float(value) or n < least:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{what}: a whole number from {least}, or empty")
+    return n
 
 
 def _seerr_users():
@@ -50,7 +80,7 @@ def people():
         if r["value"] not in seen:
             seen.add(r["value"]); uniq.append(r)
     return jsonify(people=[_person(u, devices, su) for u in sorted(users, key=lambda u: (not u["Policy"]["IsAdministrator"], u["Name"].lower()))],
-                   libraries=libs, ratings=uniq, me=session["user_id"])
+                   libraries=libs, ratings=uniq, me=g.admin["user_id"])
 
 
 @bp.post("/api/people")
@@ -74,13 +104,13 @@ def password(uid):
     if len(new) < 4:
         return jsonify(error="Use at least 4 characters"), 400
     body = {"NewPw": new}
-    if uid == session["user_id"]:  # Jellyfin wants your current password for your own account
+    if uid == g.admin["user_id"]:  # Jellyfin wants your current password for your own account
         body["CurrentPw"] = str(b.get("current", ""))
     try:
         J("POST", f"/Users/{uid}/Password", json=body)
     except ServiceError as e:
         if e.status in (400, 401, 403):
-            return jsonify(error="Jellyfin refused it" + (": check your current password" if uid == session["user_id"] else "")), 400
+            return jsonify(error="Jellyfin refused it" + (": check your current password" if uid == g.admin["user_id"] else "")), 400
         raise
     signed_out = _sign_out(uid) if b.get("signOut") else 0
     return jsonify(ok=True, signedOut=signed_out)
@@ -93,7 +123,8 @@ def _devices(uid):
 
 
 def _sign_out(uid, only=None):
-    """Removes their devices, which ends those sign-ins (never the panel's own, never anyone else's)."""
+    """Removes the devices they were the last to use, which ends those sign-ins (never the panel's own).
+    Jellyfin removes a device as a whole: anyone else signed in on that same one signs in again too."""
     n = 0
     for d in _devices(uid):
         if d["Id"] == "hevyfin-admin-panel" or (only and d["Id"] != only) or d.get("LastUserId") != uid:
@@ -124,7 +155,7 @@ def sign_out_all(uid):
 def policy(uid):
     b = request.get_json(silent=True) or {}
     p = J("GET", f"/Users/{uid}")["Policy"]
-    if uid == session["user_id"] and (b.get("disabled") or b.get("admin") is False):
+    if uid == g.admin["user_id"] and (b.get("disabled") or b.get("admin") is False):
         return jsonify(error="You can't switch off or demote your own account here"), 400
     if "disabled" in b:
         p["IsDisabled"] = bool(b["disabled"])
@@ -137,9 +168,15 @@ def policy(uid):
     if "libraries" in b:
         p["EnabledFolders"] = list(b["libraries"])
     if "remoteBitrateMbps" in b:
-        p["RemoteClientBitrateLimit"] = int(float(b["remoteBitrateMbps"] or 0) * 1_000_000)
-    if "schedules" in b:  # [{DayOfWeek: "Everyday"|"Weekday"|"Weekend"|"Monday"…, StartHour: 7, EndHour: 21}]
-        p["AccessSchedules"] = [{"DayOfWeek": s["DayOfWeek"], "StartHour": float(s["StartHour"]), "EndHour": float(s["EndHour"])} for s in b["schedules"]]
+        try:
+            p["RemoteClientBitrateLimit"] = max(0, int(float(b["remoteBitrateMbps"] or 0) * 1_000_000))
+        except (TypeError, ValueError, OverflowError):
+            return jsonify(error="The streaming limit isn't a number"), 400
+    if "schedules" in b:
+        try:
+            p["AccessSchedules"] = _schedules(b["schedules"])
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
     J("POST", f"/Users/{uid}/Policy", json=p)
     return jsonify(ok=True)
 
@@ -147,6 +184,15 @@ def policy(uid):
 @bp.put("/api/people/<uid>/requests")
 def request_rights(uid):
     b = request.get_json(silent=True) or {}
+    quotas = {}
+    try:  # empty: Seerr's own default; 0: no limit (that's how Seerr reads them)
+        for kind, what in (("movie", "Films"), ("tv", "Seasons")):
+            q = b.get(f"{kind}Quota")
+            if q is not None:
+                quotas[f"{kind}QuotaLimit"] = _whole(q.get("limit"), 0, f"{what} per period")
+                quotas[f"{kind}QuotaDays"] = _whole(q.get("days"), 1, f"{what}: days")
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
     s = _seerr_users().get(uid)
     if not s:
         seerr("POST", "user/import-from-jellyfin", json={"jellyfinUserIds": [uid]})
@@ -160,11 +206,7 @@ def request_rights(uid):
         if "autoApprove" in b:
             perms = perms | AUTO_APPROVE if b["autoApprove"] else perms & ~AUTO_APPROVE
         seerr("POST", f"user/{s['id']}/settings/permissions", json={"permissions": perms})
-    main = seerr("GET", f"user/{s['id']}/settings/main")
-    for kind in ("movie", "tv"):
-        q = b.get(f"{kind}Quota")
-        if q is not None:
-            main[f"{kind}QuotaLimit"] = int(q["limit"]) if q.get("limit") else None
-            main[f"{kind}QuotaDays"] = int(q["days"]) if q.get("days") else None
-    seerr("POST", f"user/{s['id']}/settings/main", json=main)
+    if quotas:
+        main = seerr("GET", f"user/{s['id']}/settings/main")
+        seerr("POST", f"user/{s['id']}/settings/main", json={**main, **quotas})
     return jsonify(ok=True)

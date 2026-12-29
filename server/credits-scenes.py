@@ -30,7 +30,8 @@ ffmpeg runs in Jellyfin's own image (it has jellyfin-ffmpeg), with your media re
 Environment:
   JELLYFIN_URL, JELLYFIN_API_KEY   as for universes.py
   MEDIA_DIR     the host folder that Jellyfin sees as MEDIA_MOUNT (required for the container)
-  MEDIA_MOUNT   that folder's path inside Jellyfin (default /media): file paths start with it
+  MEDIA_MOUNT   that folder's path inside Jellyfin (default /media): file paths start with it.
+                Jellyfin installed without a container: the same folder as MEDIA_DIR
   OUT           where the sheets go (default ./credits-sheets)
   CONTAINER     podman (default), docker, or none (run ffmpeg from PATH; paths are rewritten
                 from MEDIA_MOUNT to MEDIA_DIR when MEDIA_DIR is set)
@@ -88,7 +89,12 @@ def ff(tool, *args):
 def _film(i):
     """(tmdb, title, id, path, runtime s, credits start s) of a library film."""
     runtime = (i.get("RunTimeTicks") or 0) / 1e7
-    outro = [s["StartTicks"] / 1e7 for s in (U.req("GET", f"/MediaSegments/{i['Id']}") or {}).get("Items", []) if s["Type"] == "Outro"]
+    try:
+        segments = (U.req("GET", f"/MediaSegments/{i['Id']}") or {}).get("Items") or []
+    except OSError as e:  # HTTP errors too: an older Jellyfin has no segments
+        print(f"{i['Name']}: no media segments ({e}); going by its chapters")
+        segments = []
+    outro = [s["StartTicks"] / 1e7 for s in segments if s.get("Type") == "Outro" and s.get("StartTicks") is not None]
     chapter = [c["StartPositionTicks"] / 1e7 for c in i.get("Chapters") or [] if re.search(r"credits", c.get("Name") or "", re.I)]
     credits = min(outro or chapter or [max(0, runtime - 720)])
     tmdb = (i.get("ProviderIds") or {}).get("Tmdb") or i["Id"]
@@ -181,6 +187,9 @@ def snap_all(rough, dest):
     for ref, v in table.items():
         if ref.startswith("_"):
             continue
+        if not v.get("scenes"):  # straight from index.json: nothing noted for this film
+            print(f"{v.get('title', ref)}: no scenes noted, left out")
+            continue
         path = film(ref)[3]
         for sc in v["scenes"]:
             for k in ("start", "end"):
@@ -191,7 +200,7 @@ def snap_all(rough, dest):
                     sc[k] = round(m, 1)
         print(f"{v.get('title', ref)}: {v['scenes']}", flush=True)
     with open(dest, "w") as f:
-        json.dump({k: {x: v[x] for x in ("runtime", "credits", "scenes")} for k, v in table.items() if not k.startswith("_")}, f, indent=1)
+        json.dump({k: {x: v[x] for x in ("runtime", "credits", "scenes")} for k, v in table.items() if not k.startswith("_") and v.get("scenes")}, f, indent=1)
     print("paste", dest, "into the universe's \"scenes\"")
 
 

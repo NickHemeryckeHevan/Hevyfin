@@ -11,6 +11,9 @@ This page explains what the app reads, then three ways to set it up:
 2. [With `server/universes.py`](#with-universespy), a daily job that does it from a config file.
 3. [Credits scenes](#credits-scenes) and [posters](#posters), with the other helper scripts.
 
+A long series can also be split into its story arcs, without the filler: see
+[Story arcs](#story-arcs).
+
 The examples use a made-up universe, "Example Saga". Its TMDb ids (1, 2, 3) are placeholders.
 Put in the real ids from [themoviedb.org](https://www.themoviedb.org).
 
@@ -107,7 +110,7 @@ Section types. Every section can have a `title`, which replaces the default head
 | `quote` | A quote. | `text`, and `by` for who said it. |
 | `progress` | A ring with how much you've watched. | |
 | `timeline` | The path: every stop, in the chosen order. | |
-| `groups` | The chapters, one row each. | |
+| `groups` | The chapters, one row each. | `style`: `"episodes"` gives every season, cut or arc a row of its own with its episodes as tiles, instead of one poster. |
 | `heroes` | The actors who appear most, with their roles. | |
 | `facts` | Numbered facts. | `items`: a list of strings. Without it, facts are worked out from the titles. |
 | `missing` | What's not in your library yet. | `items`: optional, see below. |
@@ -158,6 +161,8 @@ All ids are Jellyfin item ids. Fields of a stop:
 | `previously` | What to remember from the stops before. Shown on the title's page when opened from the path. Keep it free of spoilers for later stops. |
 | `art` | A cut's own poster: an item id and the tag of its **Box** image. Without it, the show's or season's poster is used. |
 | `mini` | `true`: the season or cut opens as a mini series of its own. |
+| `arc` | Cuts only. `true`: a story arc. Search finds it by its own name (see [Story arcs](#story-arcs)). |
+| `show` | With `arc`: the series' name, shown with the arc in search. |
 
 Rules:
 
@@ -343,6 +348,7 @@ A story entry:
 | `title` | Required. The title as in your library; used when the TMDb id doesn't match. |
 | `season` | Series only: just this season, as a stop of its own. |
 | `episodes` | Series only: just these episodes, as a cut: `[[season, episode], …]`. |
+| `arc` | With `episodes` only. `true`: this cut is a story arc (see [Story arcs](#story-arcs)). |
 | `stop_title` | A season's or cut's own name. |
 | `art` | A cut's poster: a file in `ART_DIR` (default: `art/` next to the config). Uploaded once. |
 | `group` | The entry's chapter. On a season or cut, only that stop's. |
@@ -357,6 +363,48 @@ no longer on the path is taken out of the collection.
 To swap a cut's poster, replace the file and delete the episode's Box image in Jellyfin. The
 next run uploads the new one.
 
+### Story arcs
+
+A long series is often easier to watch by story arc, without the filler episodes in between.
+Make a universe of just that series, with one entry per arc and only the episodes that belong
+to it:
+
+```json
+{
+  "name": "Example Quest",
+  "story": [
+    {"kind": "tv", "tmdb": 7, "title": "Example Quest", "stop_title": "The Harbour", "arc": true,
+     "episodes": [[1, 1], [1, 2], [1, 3], [1, 5]],
+     "art": "example-quest-the-harbour.jpg", "group": "Example Quest"},
+    {"kind": "tv", "tmdb": 7, "title": "Example Quest", "stop_title": "The Glass Tower", "arc": true,
+     "episodes": [[1, 9], [1, 10], [2, 1], [2, 2]],
+     "art": "example-quest-the-glass-tower.jpg", "group": "Example Quest"}
+  ],
+  "mini": [7]
+}
+```
+
+- `episodes` lists the arc's episodes by the season and episode numbers in your library. What
+  isn't listed (S1 E4 here) stays in the library, but not on this page. An arc none of whose
+  episodes are in the library is left out until they are.
+- `"arc": true` puts the arc in Hevyfin's search: searching for the series, its chapter
+  (`group`) or the arc's own name lists the arcs, each with its own poster, instead of the series.
+- `art` is the arc's poster (see [Posters](#posters)). Without one, it shows the series' poster.
+- The series' id under `mini` lets each arc open as a mini series of its own. Always add it for
+  arcs.
+- `group` puts arcs together in a chapter. For a very long series, use a few: "The Early
+  Years", "The War", and so on.
+
+On the collection's page, show the arcs as rows of episodes with this section in its
+[page design](#the-page-design-provider-id-hevyfinpage):
+
+```json
+{"type": "groups", "title": "The story, arc by arc", "style": "episodes"}
+```
+
+An older version of the app ignores `style` and `arc`: it shows a poster per arc, and only the
+series in search.
+
 ## Credits scenes
 
 Finding credits scenes is done by eye, with help from `server/credits-scenes.py`. It needs
@@ -367,8 +415,12 @@ podman or docker (it uses the ffmpeg in Jellyfin's image), or ffmpeg itself. See
    credits to the end.
 
    ```sh
-   MEDIA_DIR=/data/media python3 server/credits-scenes.py --config universes.json sheets
+   export JELLYFIN_API_KEY=your-jellyfin-api-key MEDIA_DIR=/data/media
+   python3 server/credits-scenes.py --config universes.json sheets
    ```
+
+   `MEDIA_DIR` is your media folder on this machine. The other commands below need both
+   settings too, so run them in the same terminal.
 
    This covers every film in your universes. Use `--item <id>` (repeatable) for just some.
    The sheets and an `index.json` go to `./credits-sheets` (or `$OUT`).
@@ -416,7 +468,7 @@ python3 server/art/make_grid_poster.py example-saga.jpg "Example Saga" "The comp
 
 Upload it as the collection's poster in Jellyfin (Edit images).
 
-A cut's poster, from a landscape episode still:
+A cut's or arc's poster, from a landscape episode still:
 
 ```sh
 python3 server/art/make_cut_poster.py still.jpg example-saga-the-lost-map.jpg \

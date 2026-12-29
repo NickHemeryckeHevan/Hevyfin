@@ -30,6 +30,13 @@ HEVYFIN_HOST=root@your-server ./browser/scripts/deploy.sh
 (`HEVYFIN_WEB_DIR` changes that). Without podman, run any nginx with the filled-in `nginx.conf`
 as its site config and the same folders.
 
+To change an upstream later, or after an update of this folder, run `install.sh` again with **all**
+the settings you want: it writes `nginx.conf` anew and restarts the container (your site and APK
+files stay).
+
+What nginx takes care of: Seerr's session cookie is kept to `/seerr/`, and no cookies are passed on to
+Jellyfin or the recommendation service, which don't need them.
+
 ## Why the socket needs nginx
 
 Jellyfin's live socket (remote control, Watch together) wants the sign-in in an

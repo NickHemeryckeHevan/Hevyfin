@@ -10,7 +10,8 @@ DIR=${HEVYFIN_ADMIN_DIR:-/srv/hevyfin-admin}
 VERSION=$(python3 -c "import json; print(json.load(open('frontend/package.json'))['version'])")
 podman build -q -t "localhost/hevyfin-admin:$VERSION" . >/dev/null
 install -d -m 700 "$DIR"
-install -d -m 755 "$DIR/watch"
+install -d -m 755 "$DIR/watch" /etc/containers/systemd
+install -d -m 700 -o 10001 "$DIR/data"  # sign-ins; 10001 is the container's user
 if [ ! -f "$DIR/app.env" ]; then
   umask 077
   sed "s/^SECRET_KEY=$/SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')/" deploy/app.env.example > "$DIR/app.env"

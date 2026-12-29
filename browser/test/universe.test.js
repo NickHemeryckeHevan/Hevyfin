@@ -60,4 +60,48 @@ describe('universeStops', () => {
     expect(stops.map((s) => s.item.Id)).toEqual(['m1', 's1', 'm2'])
     expect(stops.every((s) => !jf.isPart(s))).toBe(true)
   })
+
+  it('an anime by arcs: hundreds of episodes in batches, and each arc opens as its own', async () => {
+    const all = { n: { Id: 'n', Name: 'Star Ronin', Type: 'Series' }, ns1: { Id: 'ns1', Type: 'Season' } }
+    for (let i = 1; i <= 297; i++) all[`n${i}`] = { Id: `n${i}`, Type: 'Episode', SeriesId: 'n', SeasonId: 'ns1' }
+    const arc = (title, a, b) => ({ series: 'n', kind: 'cut', mini: true, title, code: `Episodes ${a}–${b}`, ids: Array.from({ length: b - a + 1 }, (_, i) => `n${a + i}`) })
+    const arcs = { Id: 'arcs', Name: 'Star Ronin', Type: 'BoxSet', ProviderIds: { HevyfinStory: JSON.stringify([arc('The Harbour', 1, 19), arc('The Crème Trial', 20, 297)]) } }
+    const asked = []
+    globalThis.fetch = vi.fn(async (url) => {
+      const u = new URL(url), ids = u.searchParams.get('ids')?.split(','), one = u.pathname.match(/\/Items\/(\w+)$/)?.[1]
+      if (ids) asked.push(ids.length)
+      const body = one ? (one === 'arcs' ? arcs : all[one]) : { Items: ids ? ids.map((i) => all[i]).filter(Boolean) : [all.n] }
+      return { ok: true, status: 200, text: async () => JSON.stringify(body) }
+    })
+    const stops = await jf.universeStops(arcs, [all.n], { story: true })
+    expect(stops.map((s) => s.parts.length)).toEqual([19, 278])
+    expect(Math.max(...asked)).toBeLessThanOrEqual(100)
+    expect(stops.map(jf.stopRoute)).toEqual(['/item/n1?in=arcs', '/item/n20?in=arcs'])
+    expect((await jf.onPath(all.n20, 'arcs')).PathStop.title).toBe('The Crème Trial')
+    expect(await jf.onPath(all.n21, 'arcs')).toBeNull()
+    expect((await jf.nextInUniverse('arcs', all.n19, { story: true })).Id).toBe('n20')
+  })
+
+  it('search finds arcs by show, chapter or name, in the show’s place', async () => {
+    const arc = (show, title, first, group = show) => ({ arc: true, kind: 'cut', mini: true, ids: [first], series: `id-${show}`, show, title, group, code: 'Episodes 1–2', art: { id: first, tag: 't' } })
+    const coll = (Id, stops) => ({ Id, Name: Id, Type: 'BoxSet', Tags: ['franchise'], ProviderIds: { HevyfinStory: JSON.stringify(stops) } })
+    const Items = [
+      coll('roninbox', [arc('Star Ronin', 'The Crème Trial', 'n20'), arc('Star Ronin Returns', "Rook's Siege", 's152')]),
+      coll('frostbox', [arc('Frostblade', 'The Last Frost', 'b367', 'Thousand-Day Winter')]),
+      coll('universe', story), // no arcs: its shows stay in the results
+    ]
+    jf.forget()
+    globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ Items }) }))
+    const titles = async (q) => (await jf.searchArcs(q)).arcs.map((a) => a.title)
+    expect(await titles('star ronin')).toEqual(['The Crème Trial', "Rook's Siege"])
+    expect(await titles('Star Ronin Returns')).toEqual(["Rook's Siege"])
+    expect(await titles('creme')).toEqual(['The Crème Trial'])
+    expect(await titles('rooks siege')).toEqual(["Rook's Siege"])
+    expect(await titles('thousand day winter')).toEqual(['The Last Frost'])
+    expect(await titles('film one')).toEqual([])
+    const { arcs, shows } = await jf.searchArcs('frostblade')
+    expect(jf.stopRoute(arcs[0])).toBe('/item/b367?in=frostbox')
+    expect(jf.stopPoster(arcs[0])).toContain('/Items/b367/Images/Box')
+    expect([...shows]).toEqual(['id-Star Ronin', 'id-Star Ronin Returns', 'id-Frostblade'])
+  })
 })

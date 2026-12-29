@@ -13,6 +13,7 @@ import '../../state/device.dart';
 import '../../theme.dart';
 import '../widgets/billboard.dart';
 import '../widgets/common.dart';
+import '../widgets/season_pills.dart';
 import '../widgets/together.dart';
 import 'collection.dart';
 import 'downloads.dart';
@@ -504,6 +505,7 @@ class _Episodes extends StatefulWidget {
 class _EpisodesState extends State<_Episodes> {
   List<Item>? _seasons;
   Item? _season;
+  Object? _error;
   Future<List<Item>>? _episodes;
 
   @override
@@ -522,7 +524,13 @@ class _EpisodesState extends State<_Episodes> {
       return;
     }
     final c = jf(context);
-    final seasons = await c.seasons(widget.series.id);
+    final List<Item> seasons;
+    try {
+      seasons = await c.seasons(widget.series.id);
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+      return;
+    }
     if (!mounted || seasons.isEmpty) return;
     // Open on the season asked for (a universe's season or cut), else the one with the next
     // thing to watch.
@@ -558,6 +566,12 @@ class _EpisodesState extends State<_Episodes> {
   @override
   Widget build(BuildContext context) {
     final seasons = _seasons;
+    if (_error != null) {
+      return ErrorView('$_error', onRetry: () {
+        setState(() => _error = null);
+        _load();
+      });
+    }
     if (seasons == null) return const SizedBox(height: 80);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -603,7 +617,7 @@ class _EpisodesState extends State<_Episodes> {
           ),
         if (seasons.length > 1 && !isNarrow(context)) ...[
           const SizedBox(height: 4),
-          _SeasonPills(
+          SeasonPills(
             seasons: seasons,
             selected: _season!,
             onPick: (s) => setState(() {
@@ -618,6 +632,7 @@ class _EpisodesState extends State<_Episodes> {
         FutureBuilder<List<Item>>(
           future: _episodes,
           builder: (context, snap) {
+            if (snap.hasError && snap.connectionState == ConnectionState.done) return ErrorView('${snap.error}', onRetry: () => setState(() => _pick(_season!)));
             if (!snap.hasData) {
               return const Padding(
                 padding: EdgeInsets.all(30),
@@ -632,73 +647,6 @@ class _EpisodesState extends State<_Episodes> {
       ],
     );
   }
-}
-
-/// The show's seasons as a line of pills: the one showing is filled orange, the one under
-/// the remote or mouse lifts and turns white. On TV, resting on a season shows it.
-class _SeasonPills extends StatefulWidget {
-  final List<Item> seasons;
-  final Item selected;
-  final ValueChanged<Item> onPick;
-  const _SeasonPills({required this.seasons, required this.selected, required this.onPick});
-  @override
-  State<_SeasonPills> createState() => _SeasonPillsState();
-}
-
-class _SeasonPillsState extends State<_SeasonPills> {
-  Timer? _rest;
-  late final _nodes = {for (final s in widget.seasons) s.id: FocusNode(debugLabel: 'season ${s.name}')};
-  bool _inside = false;
-
-  @override
-  void dispose() {
-    _rest?.cancel();
-    for (final n in _nodes.values) {
-      n.dispose();
-    }
-    super.dispose();
-  }
-
-  /// Coming onto the line from the episodes or the tabs lands on the season showing.
-  void _focused(Item s) {
-    if (!_inside && s.id != widget.selected.id) {
-      _inside = true;
-      _nodes[widget.selected.id]?.requestFocus();
-      return;
-    }
-    _inside = true;
-    if (!Device.isTv) return;
-    _rest?.cancel();
-    _rest = Timer(const Duration(milliseconds: 450), () {
-      if (mounted && s.id != widget.selected.id) widget.onPick(s);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => Focus(
-    canRequestFocus: false,
-    skipTraversal: true,
-    onFocusChange: (v) => v ? null : _inside = false,
-    child: SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      clipBehavior: Clip.none,
-      child: Row(
-        children: [
-          for (final s in widget.seasons)
-            Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: Pill(
-                focusNode: _nodes[s.id],
-                label: s.name,
-                selected: s.id == widget.selected.id,
-                onTap: () => widget.onPick(s),
-                onFocus: () => _focused(s),
-              ),
-            ),
-        ],
-      ),
-    ),
-  );
 }
 
 class _EpisodeStrip extends StatefulWidget {
@@ -729,8 +677,19 @@ class _EpisodeStripState extends State<_EpisodeStrip> {
 
   double _offset(int i) => i <= 0 ? 0 : i * (_w + _gap);
 
+  /// Coming down from the seasons (or up from below) lands on the episode the row is at, not on
+  /// whichever happens to be underneath.
+  bool _inside = false;
+
   /// Only sideways: the page itself stays where the remote put it.
   void _show(int i) {
+    final home = _at >= 0 ? _at : (_nextUp < 0 ? 0 : _nextUp);
+    if (!_inside && i != home && home < _nodes.length && _nodes[home].context != null) {
+      _inside = true;
+      _nodes[home].requestFocus();
+      return;
+    }
+    _inside = true;
     _at = i;
     if (!_scroll.hasClients) return;
     _scroll.animateTo(_offset(i).clamp(0, _scroll.position.maxScrollExtent), duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic);
@@ -744,15 +703,17 @@ class _EpisodeStripState extends State<_EpisodeStrip> {
     final hadFocus = _nodes.any((n) => n.hasFocus);
     final old0 = _nodes;
     _nodes = _makeNodes();
-    final target = widget.land > 0 ? 0 : (widget.land < 0 ? widget.episodes.length - 1 : _nextUp.clamp(0, widget.episodes.length - 1));
+    final target = widget.land > 0 ? 0 : (widget.land < 0 ? widget.episodes.length - 1 : (_nextUp < 0 ? 0 : _nextUp));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       for (final n in old0) {
         n.dispose();
       }
       if (!mounted || widget.episodes.isEmpty) return;
       if (_scroll.hasClients) _scroll.jumpTo(_offset(target).clamp(0, _scroll.position.maxScrollExtent));
-      if (hadFocus || widget.land != 0) _nodes[target].requestFocus();
       _at = target;
+      _inside = true;
+      if (hadFocus || widget.land != 0) _nodes[target].requestFocus();
+      if (!hadFocus && widget.land == 0) _inside = false;
     });
   }
 
@@ -778,6 +739,7 @@ class _EpisodeStripState extends State<_EpisodeStrip> {
     canRequestFocus: false,
     skipTraversal: true,
     onKeyEvent: _onKey,
+    onFocusChange: (v) => v ? null : _inside = false,
     child: SizedBox(
       height: _w * 9 / 16 + 112,
       child: ListView.separated(
@@ -1288,6 +1250,7 @@ class _DetailTabsState extends State<_DetailTabs> {
             setState(() {
               _franchise = b;
               _tabs = [..._tabs]..insert(1, 'Collection');
+              if (_tab >= 1) _tab++; // stay on the tab that's open
             });
           })
           .catchError((_) {});

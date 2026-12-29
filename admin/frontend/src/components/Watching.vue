@@ -42,7 +42,7 @@ async function send() {
       <div class="grid">
         <article v-for="s in playing" :key="s.id" class="card">
           <h3>{{ s.playing.series || s.playing.title }}</h3>
-          <p class="dim">{{ s.playing.series ? s.playing.episode + ' · ' + s.playing.title : s.playing.type }}</p>
+          <p class="dim">{{ s.playing.series ? [s.playing.episode, s.playing.title].filter(Boolean).join(' · ') : s.playing.type }}</p>
           <p><b>{{ s.user }}</b> on {{ s.device }} <span class="dim">({{ s.client }}) · {{ s.address }}</span></p>
           <div class="bar" :aria-label="`${s.playing.progress}% watched`"><i :style="{ width: (s.playing.progress || 0) + '%' }"></i></div>
           <p class="dim">

@@ -9,7 +9,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from flask import Blueprint, jsonify, session
+from flask import Blueprint, g, jsonify
 
 from .services import ServiceError, jellyfin, prowlarr, qbit, radarr, sonarr
 
@@ -31,6 +31,8 @@ def _safe(f):
     except ServiceError as e:
         # 503: the service isn't set up, so this part is simply off.
         return {"enabled": False} if e.status == 503 else {"error": str(e)}
+    except (KeyError, TypeError, AttributeError):  # e.g. a URL that opens some other page
+        return {"error": "Unexpected answer from a service: check the addresses in app.env"}
 
 
 def _space():
@@ -129,10 +131,10 @@ def search_missing():
 
 def _watched(kind):
     """Item ids each person has watched (films; for shows: fully watched), by provider id."""
-    users = jellyfin("GET", "/Users", session["token"])
+    users = jellyfin("GET", "/Users", g.admin["token"])
     out = {}
     for u in users:
-        items = jellyfin("GET", f"/Users/{u['Id']}/Items", session["token"],
+        items = jellyfin("GET", f"/Users/{u['Id']}/Items", g.admin["token"],
                          params={"IncludeItemTypes": kind, "Recursive": "true", "Filters": "IsPlayed", "Fields": "ProviderIds"}).get("Items", [])
         for it in items:
             pid = (it.get("ProviderIds") or {}).get("Tmdb" if kind == "Movie" else "Tvdb")

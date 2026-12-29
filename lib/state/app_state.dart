@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -10,6 +11,7 @@ import '../api/jellyfin.dart';
 import '../api/niql.dart';
 import '../api/seerr.dart';
 import '../host.dart';
+import 'row_cache.dart';
 
 /// No server is built in: the first sign-in asks for it. The fallback is an optional second
 /// address for the same server (e.g. a VPN address for when you're away from home).
@@ -165,6 +167,9 @@ class AppState extends ChangeNotifier {
 
   Profile? get currentProfile => profiles.where((p) => p.userId == client?.session?.userId).firstOrNull;
 
+  /// Back on "Who's watching?" may go on as whoever was signed in: not when a PIN guards them.
+  bool get mayReturn => loggedIn && currentProfile?.pin == null;
+
   void chooseProfile() {
     choosing = true;
     notifyListeners();
@@ -179,11 +184,7 @@ class AppState extends ChangeNotifier {
   Future<void> switchTo(Profile p) async {
     // A browser keeps one Seerr sign-in: the next profile links its own.
     if (Host.isWeb) await seerr?.logout();
-    final cur = currentProfile;
-    if (cur != null) {
-      final i = profiles.indexOf(cur);
-      profiles[i] = cur.copyWith(seerrCookie: prefs.getString('seerrCookie') ?? '');
-    }
+    await _keepSeerr();
     await prefs.setString('userId', p.userId);
     await prefs.setString('userName', p.name);
     await prefs.setString('token', p.token);
@@ -194,6 +195,13 @@ class AppState extends ChangeNotifier {
     await connect(Session(p.userId, p.name, p.token));
     revision++;
     notifyListeners();
+  }
+
+  /// The Seerr sign-in of whoever is leaving stays with their profile.
+  Future<void> _keepSeerr() async {
+    final cur = currentProfile;
+    if (cur == null) return;
+    profiles[profiles.indexOf(cur)] = cur.copyWith(seerrCookie: prefs.getString('seerrCookie') ?? '');
   }
 
   Future<void> setPin(Profile p, String? pin) async {
@@ -236,10 +244,15 @@ class AppState extends ChangeNotifier {
 
   Future<void> retry() async {
     final s = client?.session;
-    if (s != null) await connect(s);
+    if (s == null) return;
+    final was = offline;
+    await connect(s);
+    // Back again: the pages that couldn't load do so now.
+    if (was && !offline) bump();
   }
 
   void _setClient(JellyfinClient c, {required bool offline}) {
+    if (c.session != null && c.userId != RowCache.user) unawaited(RowCache.load(c.userId));
     client = c;
     this.offline = offline;
     notifyListeners();
@@ -259,8 +272,11 @@ class AppState extends ChangeNotifier {
   );
 
   Future<void> _connectSeerr() async {
-    seerr = _newSeerr();
-    seerrReady = await seerr!.check();
+    final s = seerr = _newSeerr();
+    seerrReady = false;
+    final ok = await s.check();
+    if (!identical(s, seerr)) return;
+    seerrReady = ok;
     notifyListeners();
   }
 
@@ -295,11 +311,13 @@ class AppState extends ChangeNotifier {
     this.fallback = fallback.trim();
     await prefs.setString('server', this.server);
     await prefs.setString('fallback', this.fallback);
+    await _keepSeerr();
     await prefs.setString('userId', session.userId);
     await prefs.setString('userName', session.userName);
     await prefs.setString('token', session.token);
     await prefs.remove('seerrCookie');
     await _remember(session);
+    myList.clear();
     _setClient(c.withSession(session), offline: false);
     refreshMyList();
     await _connectSeerr();
@@ -317,11 +335,13 @@ class AppState extends ChangeNotifier {
         this.fallback = fallback.trim();
         await prefs.setString('server', this.server);
         await prefs.setString('fallback', this.fallback);
+        await _keepSeerr();
         await prefs.setString('userId', session.userId);
         await prefs.setString('userName', session.userName);
         await prefs.setString('token', session.token);
         await prefs.remove('seerrCookie');
         await _remember(session);
+        myList.clear();
         _setClient(c.withSession(session), offline: false);
         refreshMyList();
         try {
@@ -368,6 +388,7 @@ class AppState extends ChangeNotifier {
     if (c == null) return;
     try {
       final items = await c.items(filters: 'IsFavorite');
+      if (c.userId != client?.session?.userId) return; // someone else by now
       myList
         ..clear()
         ..addAll(items.map((i) => i.id));

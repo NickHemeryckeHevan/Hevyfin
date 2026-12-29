@@ -13,7 +13,9 @@ abstract class PlaybackTarget {
   void remoteUnpause();
   void remoteToggle();
   void remoteSeek(Duration to);
-  void remoteStop();
+
+  /// Closes the player. [keepParty]: the watch party goes on with another title, so stay in it.
+  void remoteStop({bool keepParty = false});
   void remoteNext();
 
   /// Watch together: the group's playback command, to carry out at [when] (local time).
@@ -38,6 +40,9 @@ class Link extends ChangeNotifier {
   }
 
   JellyfinClient? _c;
+
+  /// Started without a connection: back online opens the line after all.
+  bool _offline = false;
   LinkSocket? _ws;
   Timer? _keepAlive, _retry;
   int _backoff = 2;
@@ -59,8 +64,9 @@ class Link extends ChangeNotifier {
 
   void _onApp() {
     final c = app.client;
-    if (c?.session?.token == _c?.session?.token && c?.server == _c?.server) return;
+    if (c?.session?.token == _c?.session?.token && c?.server == _c?.server && app.offline == _offline) return;
     _c = c;
+    _offline = app.offline;
     _close();
     if (c != null && c.session != null && !app.offline) _connect();
   }

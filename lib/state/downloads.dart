@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../api/jellyfin.dart';
+import '../api/languages.dart';
 import 'app_state.dart';
 
 /// How big a download is: the original file, or a smaller copy the server makes.
@@ -31,6 +32,10 @@ class Download {
   String? error;
   Duration resume;
 
+  /// Watched offline since the server last heard ([watched]: to the end), and by whom.
+  bool unsent, watched;
+  String? user;
+
   Download({
     required this.id,
     required this.name,
@@ -45,6 +50,9 @@ class Download {
     this.status = 'queued',
     this.error,
     this.resume = Duration.zero,
+    this.unsent = false,
+    this.watched = false,
+    this.user,
   });
 
   bool get done => status == 'done';
@@ -65,6 +73,9 @@ class Download {
     'status': status == 'downloading' ? 'queued' : status,
     'error': ?error,
     'resume': resume.inSeconds,
+    if (unsent) 'unsent': true,
+    if (watched) 'watched': true,
+    'user': ?user,
   };
 
   factory Download.fromJson(Map j) => Download(
@@ -81,6 +92,9 @@ class Download {
     status: j['status'] as String? ?? 'queued',
     error: j['error'] as String?,
     resume: Duration(seconds: j['resume'] as int? ?? 0),
+    unsent: j['unsent'] == true,
+    watched: j['watched'] == true,
+    user: j['user'] as String?,
   );
 }
 
@@ -220,11 +234,17 @@ class Downloads extends ChangeNotifier {
   }
 
   /// Where an offline film was left off, for next time (and for the server once online).
-  Future<void> saveResume(String id, Duration at) async {
+  /// [watched]: it was played to the end, so next time it starts over.
+  Future<void> saveResume(String id, Duration at, {bool watched = false}) async {
     final d = of(id);
     if (d == null) return;
-    d.resume = at;
+    d
+      ..resume = at
+      ..watched = watched
+      ..unsent = true
+      ..user = app.client?.session?.userId;
     await _save();
+    unawaited(syncProgress());
   }
 
   void _next() {
@@ -303,7 +323,7 @@ class Downloads extends ChangeNotifier {
   Future<void> _fetchSubtitle(JellyfinClient c, String id, PlaybackInfo info) async {
     final want = app.subtitleLang.isEmpty ? 'eng' : app.subtitleLang;
     final subs = info.streams.where((s) => s.type == 'Subtitle' && s.isText).toList();
-    final pick = subs.where((s) => (s.language ?? '').startsWith(want.substring(0, 2))).firstOrNull ?? subs.firstOrNull;
+    final pick = subs.where((s) => langMatches(s.language, want)).firstOrNull ?? subs.firstOrNull;
     if (pick == null) return;
     final url = c.uri('/Videos/$id/${info.mediaSourceId}/Subtitles/${pick.index}/0/Stream.srt', {'api_key': c.token});
     try {
@@ -317,9 +337,13 @@ class Downloads extends ChangeNotifier {
     final c = app.client;
     if (c == null || app.offline) return;
     _next();
-    for (final d in items.where((d) => d.done && d.resume > Duration.zero)) {
+    // Once each, and only their own viewing: what's been watched elsewhere since stays.
+    for (final d in items.where((d) => d.unsent && d.user == c.userId).toList()) {
+      final at = d.resume, seen = d.watched;
       try {
-        await c.post('/UserItems/${d.id}/UserData', query: {'userId': c.userId}, body: {'PlaybackPositionTicks': d.resume.inMicroseconds * 10});
+        await c.post('/UserItems/${d.id}/UserData', query: {'userId': c.userId}, body: {'PlaybackPositionTicks': at.inMicroseconds * 10, if (seen) 'Played': true});
+        if (d.resume == at && d.watched == seen) d.unsent = false;
+        await _save();
       } catch (_) {}
     }
   }

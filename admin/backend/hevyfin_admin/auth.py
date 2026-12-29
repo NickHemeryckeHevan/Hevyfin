@@ -1,9 +1,17 @@
 """Sign in with a Hevyfin (Jellyfin) account; only administrators get in."""
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, g, jsonify, request, session
 
+from . import sessions
 from .services import ServiceError, jellyfin
 
 bp = Blueprint("auth", __name__)
+
+
+def _end_token(token):
+    try:
+        jellyfin("POST", "/Sessions/Logout", token)
+    except ServiceError:
+        pass
 
 
 @bp.post("/api/login")
@@ -20,24 +28,23 @@ def login():
         raise
     user, token = r["User"], r["AccessToken"]
     if not user.get("Policy", {}).get("IsAdministrator"):
-        jellyfin("POST", "/Sessions/Logout", token)
+        _end_token(token)
         return jsonify(error=f"{user['Name']} isn't a Hevyfin admin"), 403
+    sessions.end(session.get("sid"))
     session.clear()
     session.permanent = True
-    session.update(token=token, user_id=user["Id"], name=user["Name"])
+    session["sid"] = sessions.create(token, user)
     return jsonify(id=user["Id"], name=user["Name"])
 
 
 @bp.post("/api/logout")
 def logout():
-    try:
-        jellyfin("POST", "/Sessions/Logout", session.get("token"))
-    except ServiceError:
-        pass
+    sessions.end(session.get("sid"))
     session.clear()
+    _end_token(g.admin["token"])
     return jsonify(ok=True)
 
 
 @bp.get("/api/me")
 def me():
-    return jsonify(id=session["user_id"], name=session["name"])
+    return jsonify(id=g.admin["user_id"], name=g.admin["name"])

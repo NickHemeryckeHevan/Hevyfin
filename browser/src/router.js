@@ -1,3 +1,5 @@
+// [meta.stay]: the page follows its own ?query instead of starting over when that changes; the
+// player ("bare") also stays from one episode to the next.
 // The pages, each its own address (back button, new tabs and links work), and each loaded
 // only when it's first opened. The same addresses as the apps (lib/router.dart).
 import { createRouter, createWebHistory } from 'vue-router'
@@ -12,13 +14,13 @@ export const router = createRouter({
     { path: '/new', component: () => import('./views/Discover.vue'), meta: { tab: 3 } },
     { path: '/my-list', component: () => import('./views/MyList.vue'), meta: { tab: 4 } },
     { path: '/genre/:name', component: () => import('./views/Genre.vue'), props: true },
-    { path: '/search', component: () => import('./views/Search.vue') },
+    { path: '/search', component: () => import('./views/Search.vue'), meta: { stay: true } },
     { path: '/item/:id', component: () => import('./views/Details.vue'), props: true },
     { path: '/person/:id', component: () => import('./views/Person.vue'), props: true },
     { path: '/person/tmdb/:tmdb', component: () => import('./views/Person.vue'), props: true },
     { path: '/request/:type/:tmdb', component: () => import('./views/SeerrDetails.vue'), props: true },
     { path: '/collections', component: () => import('./views/Collections.vue') },
-    { path: '/tonight', component: () => import('./views/Tonight.vue') },
+    { path: '/tonight', component: () => import('./views/Tonight.vue'), meta: { stay: true } },
     { path: '/settings', component: () => import('./views/Settings.vue') },
     { path: '/play/:id', component: () => import('./views/Player.vue'), props: true, meta: { bare: true } },
     { path: '/:rest(.*)*', redirect: '/' },

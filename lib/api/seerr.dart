@@ -169,7 +169,7 @@ class SeerrRatings {
 class SeerrGenre {
   final int id;
   final String name;
-  SeerrGenre(this.id, this.name);
+  const SeerrGenre(this.id, this.name);
 }
 
 /// Seerr (Jellyseerr/Overseerr) over its API, signed in with the Jellyfin account.
@@ -188,8 +188,9 @@ class SeerrClient {
   Map<String, String> get _headers => {'Content-Type': 'application/json', 'Accept': 'application/json', if (!kIsWeb) 'Cookie': ?cookie};
 
   Future<dynamic> _send(String method, String path, {Map<String, Object?> query = const {}, Object? body}) async {
-    // Seerr rejects '+' for spaces, so encode the query by hand.
-    final q = query.entries.where((e) => e.value != null).map((e) => '${e.key}=${Uri.encodeComponent('${e.value}')}').join('&');
+    // Seerr rejects '+' for spaces, and !'()* as they are ("Grey's Anatomy" found nothing), so encode the query by hand.
+    String encode(Object v) => Uri.encodeComponent('$v').replaceAllMapped(RegExp(r"[!'()*]"), (m) => '%${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}');
+    final q = query.entries.where((e) => e.value != null).map((e) => '${e.key}=${encode(e.value!)}').join('&');
     final url = Uri.parse('$server/api/v1$path${q.isEmpty ? '' : '?$q'}');
     final req = http.Request(method, url)..headers.addAll(_headers);
     if (body != null) req.body = jsonEncode(body);
@@ -246,7 +247,17 @@ class SeerrClient {
   Future<List<SeerrMedia>> trending({int page = 1}) async => _results(await _send('GET', '/discover/trending', query: {'page': page}));
   Future<List<SeerrMedia>> popularMovies({int page = 1, int? genre}) async =>
       _results(await _send('GET', '/discover/movies', query: {'page': page, 'genre': genre}));
-  Future<List<SeerrMedia>> popularTv({int page = 1, int? genre}) async => _results(await _send('GET', '/discover/tv', query: {'page': page, 'genre': genre}));
+  Future<List<SeerrMedia>> popularTv({int page = 1, int? genre}) async => _results(
+    await _send(
+      'GET',
+      '/discover/tv',
+      query: genre == horrorTv.id ? {'page': page, 'keywords': _horrorKeyword} : {'page': page, 'genre': genre},
+    ),
+  );
+
+  /// TMDB has no horror among its genres for shows, only a keyword: offered as a genre anyway.
+  static const horrorTv = SeerrGenre(-2, 'Horror');
+  static const _horrorKeyword = 315058;
   Future<List<SeerrMedia>> upcomingMovies({int page = 1}) async => _results(await _send('GET', '/discover/movies/upcoming', query: {'page': page}));
   Future<List<SeerrMedia>> upcomingTv({int page = 1}) async => _results(await _send('GET', '/discover/tv/upcoming', query: {'page': page}));
   Future<List<SeerrMedia>> search(String query, {int page = 1}) async => _results(await _send('GET', '/search', query: {'query': query, 'page': page}));
@@ -254,8 +265,11 @@ class SeerrClient {
   Future<List<SeerrMedia>> recommendations(String type, int tmdbId) async =>
       _results(await _send('GET', '/$type/$tmdbId/recommendations')).map((m) => SeerrMedia({...m.raw, 'mediaType': type})).toList();
 
-  Future<List<SeerrGenre>> genres(String type) async =>
-      ((await _send('GET', '/genres/$type')) as List).map((g) => SeerrGenre(g['id'] as int, g['name'] as String)).toList();
+  Future<List<SeerrGenre>> genres(String type) async {
+    final all = ((await _send('GET', '/genres/$type')) as List).map((g) => SeerrGenre(g['id'] as int, g['name'] as String)).toList();
+    if (type == 'tv' && !all.any((g) => g.name == horrorTv.name)) all.add(horrorTv);
+    return all..sort((a, b) => a.name.compareTo(b.name));
+  }
 
   Future<SeerrMedia> details(String type, int tmdbId) async =>
       SeerrMedia({...((await _send('GET', '/$type/$tmdbId')) as Map).cast<String, dynamic>(), 'mediaType': type});

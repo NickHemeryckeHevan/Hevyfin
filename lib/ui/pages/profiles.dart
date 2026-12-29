@@ -104,9 +104,10 @@ class _ProfilesPageState extends State<ProfilesPage> {
     final tile = wide ? 150.0 : 104.0;
     return PopScope(
       // Back from the picker returns to whoever was watching.
-      canPop: false,
+      // (not past a PIN: that profile opens with it like any other). Else Back leaves the app.
+      canPop: !app.mayReturn,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && app.loggedIn) {
+        if (!didPop && app.mayReturn) {
           app.choosing = false;
           app.bump();
         }

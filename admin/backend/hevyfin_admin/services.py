@@ -11,17 +11,25 @@ CLIENT = 'MediaBrowser Client="Hevyfin Admin", Device="Panel", DeviceId="hevyfin
 
 
 class ServiceError(Exception):
-    def __init__(self, message, status=502):
+    def __init__(self, message, status=502, upstream=None):
         super().__init__(message)
-        self.status = status
+        self.status = status  # what the panel answers with
+        self.upstream = upstream  # what the service itself answered, if it did
+
+
+class SignedOut(ServiceError):
+    """Jellyfin doesn't accept the signed-in admin's token (any more)."""
+
+    def __init__(self, message="Signed out: sign in again"):
+        super().__init__(message, 401, 401)
 
 
 def _check(r, name):
     if r.status_code == 401:
-        raise ServiceError(f"{name} refused the sign-in", 401)
+        raise ServiceError(f"{name} refused the sign-in", 401, 401)
     if r.status_code >= 400:
         detail = r.text[:200].strip().strip('"')
-        raise ServiceError(f"{name}: {detail or r.status_code}", 400 if r.status_code < 500 else 502)
+        raise ServiceError(f"{name}: {detail or r.status_code}", 400 if r.status_code < 500 else 502, r.status_code)
     return r.json() if r.content and "json" in r.headers.get("Content-Type", "") else None
 
 
@@ -31,6 +39,8 @@ def jellyfin(method, path, token=None, **kw):
         r = requests.request(method, JELLYFIN + path, headers={"Authorization": auth}, timeout=30, **kw)
     except requests.RequestException as e:
         raise ServiceError(f"Jellyfin is unreachable ({type(e).__name__})")
+    if r.status_code == 401 and token:
+        raise SignedOut()
     return _check(r, "Jellyfin")
 
 

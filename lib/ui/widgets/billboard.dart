@@ -244,7 +244,7 @@ final _targets = <String, (DateTime, Future<Item?>)>{};
 
 /// What Play on [item] will start, worked out once for a little while.
 Future<Item?> _target(BuildContext context, Item item) {
-  final key = '${item.id}${item.miniStop?.code ?? ''}'; // a mini series isn't its whole show
+  final key = '${jf(context).userId}${context.read<AppState>().storyOrder.contains(item.id)}${item.id}${item.miniStop?.code ?? ''}'; // a mini series isn't its whole show
   final had = _targets[key];
   if (had != null && DateTime.now().difference(had.$1) < const Duration(seconds: 45)) return had.$2;
   final f = playTarget(jf(context), item, story: context.read<AppState>().storyOrder.contains(item.id));

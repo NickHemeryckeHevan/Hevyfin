@@ -41,7 +41,7 @@ app at 1080p and the browser version.</sub>
 |---|---|
 | **Linux** (x86_64) | ✅ Supported: built and used daily on Fedora / Bazzite. Needs libmpv (the install script bundles it). |
 | **Android** phones and tablets (arm64) | ✅ Supported |
-| **Android TV / Google TV** (e.g. Chromecast with Google TV) | ✅ Supported: remote-friendly TV layout, Cinema, channels, screensaver |
+| **Android TV / Google TV** (e.g. Chromecast with Google TV) | ✅ Supported: remote-friendly TV layout, Cinema, channels, screensaver. Many need the 32-bit APK, the Chromecast too: see [which APK](docs/building.md#build-the-apk). |
 | **Amazon Fire TV** (Fire TV Stick 4K / 4K Max, Cube) | 🧪 Should work, not tested yet: same TV app, use the 32-bit APK. See [installing on a Fire TV](docs/building.md#put-it-on-an-amazon-fire-tv-fire-tv-stick-4k-4k-max-fire-tv-cube). Reports welcome! |
 | **Web**, desktop Firefox and Chrome | ✅ Supported, self-hosted (Flutter web build, or the lighter Vue browser version). Phones get a page to download the Android app. |
 | **Windows** | ⚠️ Not yet: the project files are there but it has never been built or tested. Help welcome! |
@@ -62,7 +62,8 @@ app at 1080p and the browser version.</sub>
   ([docs/niql.md](docs/niql.md)).
 - **Profiles**: "Who's watching?" with optional PINs, and sign a TV in with a Quick Connect code.
 - **Collections and universes**: franchise collections with a story order, chapters and a
-  custom page ([docs/custom-collections.md](docs/custom-collections.md)).
+  custom page, and long series by story arc without the filler
+  ([docs/custom-collections.md](docs/custom-collections.md)).
 - **TV**: **Cinema** screenings with trailers, a countdown and an intermission, **Cinema mode**
   for a private screening, **marathons**, four **house channels** built from your library on a
   24-hour schedule, **Free TV** from Jellyfin Live TV with a guide, and a screensaver
@@ -84,6 +85,8 @@ or tracking.
    **[docs/building.md](docs/building.md)** walks you through it step by step, from installing
    Flutter to putting the app on your phone or TV:
    ```sh
+   git clone https://github.com/NickHemeryckeHevan/Hevyfin.git
+   cd Hevyfin
    flutter pub get
    ./scripts/install-linux.sh                           # Linux
    flutter build apk --release --split-per-abi          # Android / Android TV

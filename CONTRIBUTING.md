@@ -10,7 +10,8 @@ Thanks for helping! Issues and pull requests are welcome.
 - **No personal data.** Don't commit server addresses, tokens, API keys, `android/key.properties`,
   keystores or screenshots of a real library with real people's names.
 - **Tests.** `flutter test` and `cd browser && npm test` should pass. `flutter analyze` should
-  stay clean.
+  stay clean. For the admin panel: `cd admin/backend && python -m unittest discover -s tests`.
+  GitHub runs these on every push and pull request (`.github/workflows/checks.yml`).
 - **Style.** Match the code around you: short comments that say *why*, plain names, Flutter's
   formatter (`dart format lib test`).
 - **Windows / macOS help is very welcome**: neither is tested yet.

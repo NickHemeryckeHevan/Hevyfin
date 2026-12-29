@@ -10,6 +10,8 @@ PublishPort=8067:8000
 EnvironmentFile=/srv/hevyfin-admin/app.env
 # What release-watch (an optional host timer) has found; see deploy/release-watch/.
 Volume=/srv/hevyfin-admin/watch:/app/watch:ro,Z
+# Who's signed in, so an update or restart doesn't sign everyone out.
+Volume=/srv/hevyfin-admin/data:/app/data:Z
 # Environment=TZ=Europe/Amsterdam
 HealthCmd=python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"
 

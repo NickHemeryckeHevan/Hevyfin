@@ -3,7 +3,7 @@
 // / More Like This / Cast (port of lib/ui/pages/details.dart). A collection gets its own page.
 // Opened from a universe's path (?in=box), a stop shows what came before, and a season the
 // path makes a mini series opens as one.
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import MetaLine from '../components/MetaLine.vue'
@@ -52,11 +52,12 @@ onMounted(async () => {
     }).catch(() => {})
     jf.similar(i.Id, 18).then((s) => (similar.value = s)).catch(() => (similar.value = []))
     jf.libraryTrailer(i).then((t) => (localTrailer.value = t)).catch(() => {})
-    if (isSeries(i) && !i.PathStop?.mini && seerr.seerrReady.value && tmdbId(i)) missingSeasons(i)
   } catch (e) {
     error.value = e.message
   }
 })
+
+watch([item, seerr.seerrReady], ([i, on]) => on && isSeries(i) && !i.PathStop?.mini && tmdbId(i) && missingSeasons(i))
 
 const mini = computed(() => (item.value?.PathStop?.mini ? item.value.PathStop : null))
 const cast = computed(() => (item.value?.People || []).filter((p) => p.Type === 'Actor'))

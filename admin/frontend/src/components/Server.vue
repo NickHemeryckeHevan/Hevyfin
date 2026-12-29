@@ -1,21 +1,32 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ago, api, gb, say } from '../api.js'
 
 const s = ref(null)
 const error = ref('')
-const kind = ref('movies')
+const kind = ref('') // movies (Radarr) or shows (Sonarr): whichever is set up
 const lib = ref(null)
+const libError = ref('')
 const busy = ref('')
 
 async function load() {
-  try { s.value = await api('server'); error.value = '' } catch (e) { error.value = e.message }
+  try { s.value = await api('server'); error.value = ''; pickKind() } catch (e) { error.value = e.message }
+}
+const kinds = computed(() => [{ id: 'movies', label: 'Films', app: 'radarr' }, { id: 'shows', label: 'Shows', app: 'sonarr' }].filter((k) => s.value && on(s.value[k.app])))
+function pickKind() {
+  if (!kinds.value.some((k) => k.id === kind.value)) kind.value = kinds.value[0]?.id || ''
 }
 async function loadLib() {
+  const k = kind.value
   lib.value = null
-  try { lib.value = await api(`library/${kind.value}`) } catch (e) { say(e.message) }
+  libError.value = ''
+  if (!k) return
+  try {
+    const r = await api(`library/${k}`)
+    if (k === kind.value) lib.value = r
+  } catch (e) { if (k === kind.value) libError.value = e.message }
 }
-onMounted(() => { load(); loadLib() })
+onMounted(load)
 watch(kind, loadLib)
 
 async function action(path, done) {
@@ -116,14 +127,14 @@ const on = (part) => part?.enabled !== false
         </div>
       </template>
 
-      <template v-if="on(s.sonarr) || on(s.radarr)">
+      <template v-if="kinds.length">
       <h2>Free up space</h2>
       <div class="segmented">
-        <button :class="{ on: kind === 'movies' }" @click="kind = 'movies'">Films</button>
-        <button :class="{ on: kind === 'shows' }" @click="kind = 'shows'">Shows</button>
+        <button v-for="k in kinds" :key="k.id" :class="{ on: kind === k.id }" @click="kind = k.id">{{ k.label }}</button>
       </div>
       <p class="dim">Biggest first. Deleting removes the files too, so it can't be watched any more.</p>
-      <p v-if="!lib" class="dim">Loading…</p>
+      <p v-if="libError" class="error">{{ libError }}</p>
+      <p v-else-if="!lib" class="dim">Loading…</p>
       <table v-else class="lib">
         <thead><tr><th>Title</th><th>Size</th><th>Watched by</th><th></th></tr></thead>
         <tbody>

@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import '../state/device.dart';
 import '../host.dart';
 
-const appVersion = '1.1.0';
+const appVersion = '1.2.0';
 
 class JellyfinException implements Exception {
   final String message;
@@ -196,7 +196,22 @@ class Stop {
 
   /// Where a tap goes: the title's page (a season or cut: its show on that season, or a mini
   /// series of its own), on the path it's from.
-  String get route => '/item/${isPart ? (parts.first.seasonId ?? item.id) : item.id}${box == null ? '' : '?in=$box'}';
+  /// A cut that is a mini series goes by its first episode: a season can hold several (an anime's arcs).
+  String get route =>
+      '/item/${!isPart ? item.id : mini && season == null ? parts.first.id : parts.first.seasonId ?? item.id}${box == null ? '' : '?in=$box'}';
+}
+
+/// Lower case, without accents or punctuation, to search in: "Chūnin Exams" is found by "chunin exams".
+String plainText(String s) {
+  const from = 'àáâãäåāăçćčèéêëēěìíîïīñńòóôõöøōùúûüūýÿ', to = 'aaaaaaaaccceeeeeeiiiiinnooooooouuuuuyy';
+  return s
+      .toLowerCase()
+      .replaceAll(RegExp("['’]"), '')
+      .split('')
+      .map((c) => from.contains(c) ? to[from.indexOf(c)] : c)
+      .join()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+      .trim();
 }
 
 class Person {
@@ -474,7 +489,7 @@ class JellyfinClient {
 
   // ---- collections (franchises, watched in order) ----
 
-  static (DateTime, Map<String, List<Item>>)? _owners;
+  (DateTime, Map<String, List<Item>>)? _owners;
 
   /// Franchise collections. The library also has genre collections (made by a plugin),
   /// which aren't films to watch in order: only TMDb's "… Collection" ones and those
@@ -526,6 +541,45 @@ class JellyfinClient {
     return _owners!.$2[id] ?? const [];
   }
 
+  (DateTime, List<Item>)? _boxes;
+
+  /// Story arcs (a long anime's, listed by the universe job) whose show, chapter or name matches [q], in story order, and
+  /// the shows they come from: search lists the arcs in those shows' place. An arc only knows its first episode here.
+  Future<({List<Stop> arcs, Set<String> shows})> searchArcs(String q) async {
+    var boxes = _boxes;
+    if (boxes == null || DateTime.now().difference(boxes.$1) > const Duration(minutes: 5)) boxes = _boxes = (DateTime.now(), await collections());
+    final words = plainText(q).split(' ').where((w) => w.isNotEmpty).toList();
+    final arcs = <Stop>[], shows = <String>{};
+    if (words.isEmpty) return (arcs: arcs, shows: shows);
+    for (final box in boxes.$2) {
+      List<Map> list;
+      try {
+        list = (jsonDecode(box.providerIds['hevyfinstory'] ?? '[]') as List).whereType<Map>().where((s) => s['arc'] == true).toList();
+      } catch (_) {
+        continue;
+      }
+      for (final s in list) {
+        final first = ((s['ids'] as List?) ?? const []).firstOrNull as String?;
+        if (first == null) continue;
+        shows.add('${s['series']}');
+        final text = plainText('${s['show'] ?? ''} ${s['group'] ?? ''} ${s['title'] ?? ''}');
+        if (!words.every(text.contains)) continue;
+        final art = s['art'];
+        arcs.add(Stop(
+          Item({'Id': s['series'], 'Name': s['show'] ?? box.name, 'Type': 'Series', 'ImageTags': box.raw['ImageTags']}),
+          parts: [Item({'Id': first, 'Type': 'Episode', 'SeriesId': s['series']})],
+          art: art is Map && art['id'] is String ? (id: art['id'] as String, tag: art['tag'] as String?) : null,
+          title: s['title'] as String?,
+          code: '${s['code'] ?? ''}',
+          group: s['group'] as String?,
+          mini: true,
+          box: box.id,
+        ));
+      }
+    }
+    return (arcs: arcs, shows: shows);
+  }
+
   /// The franchise a film rolls on in: its own (part 2 into part 3) before a whole
   /// universe, which is theirs only when they have no other.
   Future<Item?> collectionOf(String movieId) async => (await collectionsOf(movieId)).firstOrNull;
@@ -547,7 +601,14 @@ class JellyfinClient {
         if (s['series'] != null) ...((s['ids'] as List?) ?? const []).cast<String>(),
     };
     if (want.isNotEmpty) {
-      final eps = _items(await get('/Items', {'userId': userId, 'ids': want.join(','), 'fields': _itemFields}));
+      // A long anime's arcs are hundreds of episodes: in batches, or the address gets too long (414).
+      final ids = want.toList();
+      final eps = [
+        for (final batch in await Future.wait([
+          for (var i = 0; i < ids.length; i += 100) get('/Items', {'userId': userId, 'ids': ids.skip(i).take(100).join(','), 'fields': _itemFields}),
+        ]))
+          ..._items(batch),
+      ];
       final seasons = {for (final e in eps) ?e.seasonId};
       final ss = seasons.isEmpty ? const <Item>[] : _items(await get('/Items', {'userId': userId, 'ids': seasons.join(',')}));
       for (final i in [...eps, ...ss]) {
@@ -592,9 +653,13 @@ class JellyfinClient {
   Future<Item?> onPath(Item i, String boxId) async {
     final box = await item(boxId);
     final stops = await universeStops(box, await collectionItems(boxId), story: true);
-    final stop = stops.where((s) => i.isSeason ? s.mini && s.parts.first.seasonId == i.id : !s.isPart && s.item.id == i.id).firstOrNull;
+    final stop = stops.where((s) => switch (i.type) {
+      'Season' => s.mini && s.parts.first.seasonId == i.id,
+      'Episode' => s.mini && s.parts.first.id == i.id,
+      _ => !s.isPart && s.item.id == i.id,
+    }).firstOrNull;
     if (stop == null) return null;
-    if (!i.isSeason) return i..raw['PathStop'] = stop;
+    if (!i.isSeason && !i.isEpisode) return i..raw['PathStop'] = stop;
     final show = await item(stop.item.id), first = stop.parts.first;
     show.raw
       ..['PathStop'] = stop
@@ -830,14 +895,17 @@ class JellyfinClient {
     return (movies, series, episodes);
   }
 
+  /// (a Windows server's paths have backslashes)
+  static String _path(Item i) => ((i.raw['Path'] as String?) ?? '').replaceAll(r'\', '/');
+
   /// Trailers in the hidden "Cinema" library (…/Cinema/Trailers/, see docs/tv-channels.md).
   /// It is left out of the user's views, so find its items by path instead.
   Future<List<Item>> cinemaClips() async {
     final all = _items(await get('/Items', {'userId': userId, 'recursive': true, 'includeItemTypes': 'Video', 'fields': 'Path', 'enableImages': false}));
-    return all.where((i) => ((i.raw['Path'] as String?) ?? '').contains('/Cinema/Trailers/')).toList();
+    return all.where((i) => _path(i).contains('/Cinema/Trailers/')).toList();
   }
 
-  static (DateTime, Map<String, String>)? _trailers;
+  (DateTime, Map<String, String>)? _trailers;
 
   /// The video id of [i]'s trailer, if the server has saved one (server/library-trailers.py
   /// keeps them in the hidden Cinema library as `Library/movie-<tmdb>.mp4` or `tv-<tmdb>.mp4`).
@@ -851,14 +919,14 @@ class JellyfinClient {
         DateTime.now(),
         {
           for (final v in all)
-            if (((v.raw['Path'] as String?) ?? '').contains('/Cinema/Library/')) (v.raw['Path'] as String).split('/').last.split('.').first: v.id,
+            if (_path(v).contains('/Cinema/Library/')) _path(v).split('/').last.split('.').first: v.id,
         },
       );
     }
     return _trailers!.$2['${i.isSeries ? 'tv' : 'movie'}-$tmdb'];
   }
 
-  static (DateTime, List<Item>)? _everything;
+  (DateTime, List<Item>)? _everything;
 
   /// Every film and series (with tags and genres), kept for a few minutes: the library is
   /// small enough to filter here for seasonal rows and "What tonight?".
@@ -1007,16 +1075,17 @@ class JellyfinClient {
       '/Items/$id/PlaybackInfo',
       // the tracks also as query parameters: the server took the body's AudioStreamIndex as unset for a transcode
       // (English asked, the stream's URL still named the default, Japanese)
-      query: {'userId': userId, 'audioStreamIndex': ?audioIndex?.toString(), 'subtitleStreamIndex': ?subtitleIndex?.toString()},
+      query: {'userId': userId, 'audioStreamIndex': ?audioIndex?.toString(), 'subtitleStreamIndex': '${subtitleIndex ?? -1}'},
       body: {
         'UserId': userId,
         'MaxStreamingBitrate': maxBitrate ?? 1000000000,
         'AudioStreamIndex': ?audioIndex,
-        // The web version never lets the server pick a subtitle by itself: it would burn it in.
-        'SubtitleStreamIndex': subtitleIndex ?? (Host.isWeb ? -1 : null),
+        // The server never picks a subtitle by itself: it would burn it in.
+        'SubtitleStreamIndex': subtitleIndex ?? -1,
         if (transcode) 'EnableDirectPlay': false,
-        // A browser plays a file as it is or the server's HLS; never a remuxed file.
-        if (Host.isWeb || transcode) 'EnableDirectStream': false,
+        // A file as it is or the server's HLS; never a remuxed file ([streamUrl] has no address
+        // for one, and would open the file that can't be played here).
+        'EnableDirectStream': false,
         'DeviceProfile': Host.isWeb
             ? _browserProfile(maxBitrate)
             : Device.isTv && (Device.decoders?.isNotEmpty ?? false)
@@ -1024,7 +1093,9 @@ class JellyfinClient {
                 : _mpvProfile(maxBitrate),
       },
     );
-    final source = ((json['MediaSources'] as List).first as Map).cast<String, dynamic>();
+    final sources = (json['MediaSources'] as List?) ?? const [];
+    if (sources.isEmpty) throw JellyfinException("The server can't find this file");
+    final source = (sources.first as Map).cast<String, dynamic>();
     return PlaybackInfo(json['PlaySessionId'] as String? ?? '', source);
   }
 

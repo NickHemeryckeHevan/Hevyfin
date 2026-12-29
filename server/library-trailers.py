@@ -20,12 +20,12 @@ Environment:
   SEERR_URL         default http://127.0.0.1:5055
   SEERR_API_KEY     optional: without it, only the trailers Jellyfin knows are fetched
   STATE_DIR         keeps failed.json (default /var/lib/hevyfin-trailers)
-  CONTAINER         podman (default), docker, or none (yt-dlp from PATH)
+  CONTAINER         podman (default), docker, or none (yt-dlp and ffmpeg from PATH)
   YTDLP_IMAGE       default docker.io/jauderho/yt-dlp:latest
 """
 import datetime, json, os, subprocess, sys, urllib.request
 
-DIR = os.path.join(os.environ.get("CINEMA_DIR", "/media/Cinema"), "Library")
+DIR = os.path.join(os.path.abspath(os.environ.get("CINEMA_DIR", "/media/Cinema")), "Library")
 FAILED = os.path.join(os.environ.get("STATE_DIR", "/var/lib/hevyfin-trailers"), "failed.json")
 J = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:8096").rstrip("/")
 KEY = os.environ.get("JELLYFIN_API_KEY") or sys.exit("JELLYFIN_API_KEY is not set (Jellyfin: Dashboard > API keys)")
@@ -51,7 +51,7 @@ def seerr_trailers(kind, tmdb):
         info = json.load(urllib.request.urlopen(req, timeout=60))
     except Exception:
         return []
-    return [{"Url": v["url"], "Name": v.get("name")} for v in info.get("relatedVideos", []) if v.get("site") == "YouTube" and v.get("type") == "Trailer"]
+    return [{"Url": v["url"], "Name": v.get("name")} for v in info.get("relatedVideos") or [] if v.get("url") and v.get("site") == "YouTube" and v.get("type") == "Trailer"]
 
 
 def best(trailers):

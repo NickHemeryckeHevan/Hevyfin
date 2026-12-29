@@ -21,9 +21,10 @@ const genres = ref([])
 onMounted(async () => {
   // A pick from the last pool shows at once; the pool is refreshed for next time.
   const pool = (cached('billboard') || []).filter((i) => i.BackdropImageTags?.length)
+  const who = jf.auth.userId
   const fresh = Promise.all([jf.latest('Movie', 12), jf.latest('Series', 12)]).then(([m, s]) => {
     const all = [...m, ...s].filter((i) => i.BackdropImageTags?.length)
-    keep('billboard', all)
+    keep('billboard', all, who)
     return all
   })
   const usable = pool.length ? pool : await fresh.catch(() => [])

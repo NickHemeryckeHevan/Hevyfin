@@ -101,6 +101,7 @@ class _FreeTvPlayerState extends State<FreeTvPlayer> {
 
   KeyEventResult _onKey(FocusNode _, KeyEvent e) {
     if (e is KeyUpEvent) return KeyEventResult.ignored;
+    if (e is KeyRepeatEvent) return KeyEventResult.handled; // holding a key isn't pressing it again and again
     final k = e.logicalKey;
     if (k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.channelUp) {
       _zap(1);

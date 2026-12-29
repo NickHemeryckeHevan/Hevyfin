@@ -31,6 +31,28 @@ to reach other containers by name, put it on their network (`Network=` in
 
 The panel controls accounts: **keep it on your LAN or VPN**, never on the open internet.
 
+### Signing in
+
+The browser only gets a random session id. Your Jellyfin sign-in stays on the server, in
+`/srv/hevyfin-admin/data/sessions.db` (readable by the panel only), so an update or restart doesn't
+sign you out. You're signed out after 12 hours without using the panel. The panel asks Jellyfin at
+least once a minute, and before every change, whether you're still an administrator.
+
+- If you only open the panel over https (a reverse proxy in front of it), set `COOKIE_SECURE=1` in
+  `app.env`. Leave it off for plain `http://your-server:8067`, or the browser drops the cookie and
+  you can't sign in.
+- Running the container yourself? Mount a folder that user id 10001 can write at `/app/data`.
+  Without one it works too, but a new container starts with everyone signed out. `SESSION_DB` changes
+  the file's place.
+
+### Good to know
+
+- **Signing out a device** removes it in Jellyfin. If several people use that same app on that same
+  device, they may all have to sign in there again.
+- **Viewing hours**: add as many rows as you like. One row can't go past midnight; use two.
+- **Request quotas**: empty means Seerr's own default, 0 means no limit. To stop someone's requests,
+  untick *Can request*.
+
 ## release-watch (optional)
 
 A daily job that searches your Prowlarr indexers for releases Sonarr/Radarr can't recognise

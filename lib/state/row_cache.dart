@@ -16,10 +16,15 @@ abstract final class RowCache {
   static File? _file;
   static SharedPreferences? _prefs;
   static String _user = '';
+  static String get user => _user;
   static Timer? _save;
 
   static Future<void> load(String userId) async {
+    // The last few seconds of the one before go to disk under their own name, not this one's.
+    if (_save?.isActive ?? false) _save!.cancel();
     _user = userId;
+    _rows = {};
+    _file = null;
     try {
       final String? raw;
       if (kIsWeb) {
@@ -29,7 +34,7 @@ abstract final class RowCache {
         _file = File('${(await getApplicationSupportDirectory()).path}/rows_$userId.json');
         raw = await _file!.exists() ? await _file!.readAsString() : null;
       }
-      if (raw != null) {
+      if (raw != null && userId == _user) {
         final j = jsonDecode(raw) as Map<String, dynamic>;
         _rows = {for (final e in j.entries) e.key: (e.value as List).cast<Map<String, dynamic>>()};
       }

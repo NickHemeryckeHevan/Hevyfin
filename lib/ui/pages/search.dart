@@ -26,7 +26,7 @@ class _SearchPageState extends State<SearchPage> {
   late final _ctrl = TextEditingController(text: widget.query);
   Timer? _debounce;
   String _q = '';
-  Future<List<Item>>? _library;
+  Future<({List<Stop> arcs, List<Item> items})>? _library;
   Future<List<SeerrMedia>>? _seerr;
   bool _voice = false;
 
@@ -68,9 +68,18 @@ class _SearchPageState extends State<SearchPage> {
         _seerr = null;
         return;
       }
-      _library = app.client!.items(search: q, limit: 60, sortBy: 'SortName');
+      _library = _find(app.client!, q);
       _seerr = app.seerrReady ? app.seerr!.search(q).then((r) => r.where((m) => m.status != MediaStatus.available).toList()) : null;
     });
+  }
+
+  /// The library's titles; a long anime split into story arcs shows those instead of the show itself.
+  static Future<({List<Stop> arcs, List<Item> items})> _find(JellyfinClient c, String q) async {
+    final (items, found) = await (
+      c.items(search: q, limit: 60, sortBy: 'SortName'),
+      c.searchArcs(q).catchError((_) => (arcs: <Stop>[], shows: <String>{})),
+    ).wait;
+    return (arcs: found.arcs, items: found.arcs.isEmpty ? items : items.where((i) => !found.shows.contains(i.id)).toList());
   }
 
   @override
@@ -186,7 +195,7 @@ class _SearchPageState extends State<SearchPage> {
         ),
       ),
       heading('On Hevyfin'),
-      FutureBuilder<List<Item>>(
+      FutureBuilder<({List<Stop> arcs, List<Item> items})>(
         key: ValueKey('lib$_q'),
         future: _library,
         builder: (context, snap) {
@@ -195,8 +204,8 @@ class _SearchPageState extends State<SearchPage> {
               child: LinearProgressIndicator(color: Hy.orange, backgroundColor: Colors.transparent),
             );
           }
-          final items = snap.data!;
-          if (items.isEmpty) {
+          final (:arcs, :items) = snap.data!;
+          if (items.isEmpty && arcs.isEmpty) {
             return SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: pad, vertical: 8),
@@ -204,7 +213,7 @@ class _SearchPageState extends State<SearchPage> {
               ),
             );
           }
-          return PosterGrid(padding: EdgeInsets.fromLTRB(pad, 8, pad, 10), children: [for (final i in items) PosterCard(i)]);
+          return PosterGrid(padding: EdgeInsets.fromLTRB(pad, 8, pad, 10), children: [for (final a in arcs) ArcCard(a), for (final i in items) PosterCard(i)]);
         },
       ),
       if (_seerr != null) ...[

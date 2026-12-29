@@ -28,11 +28,22 @@ the SDK, then run:
 flutter doctor --android-licenses     # accept them all with y
 ```
 
+That also gives you **adb**, the tool that installs apps on a connected phone or TV. It's in the
+SDK's `platform-tools` folder: `~/Android/Sdk/platform-tools/` on Linux,
+`~/Library/Android/sdk/platform-tools/` on macOS, `%LOCALAPPDATA%\Android\Sdk\platform-tools\` on
+Windows. If your terminal says `adb: command not found`, add it for this terminal:
+
+```sh
+export PATH="$PATH:$HOME/Android/Sdk/platform-tools"
+```
+
+A computer with 8 GB of memory is enough. Close other big programs during the first Android build.
+
 ## 2. Get the code (once)
 
 ```sh
 git clone https://github.com/NickHemeryckeHevan/Hevyfin.git
-cd hevyfin
+cd Hevyfin
 flutter pub get
 flutter test            # optional: checks everything works (no server needed)
 ```
@@ -58,6 +69,7 @@ flutter run -d linux                  # try it
 
 `install-linux.sh` copies libmpv and a few libraries an immutable distro (Silverblue, Bazzite…)
 may lack into the app's folder, so you can build in a toolbox/distrobox and run it on the host.
+It's for x86-64 computers only.
 
 ## Android (phones, tablets and TV)
 
@@ -67,12 +79,23 @@ may lack into the app's folder, so you can build in a toolbox/distrobox and run 
 flutter build apk --release --split-per-abi
 ```
 
-This makes a few APK files in `build/app/outputs/flutter-apk/`. Almost every phone, tablet and
-TV from the last years needs **`app-arm64-v8a-release.apk`**. Very old or cheap devices, and
-**Amazon Fire TV** sticks (they run a 32-bit system, even the 4K Max), need
-**`app-armeabi-v7a-release.apk`**. Not sure? With the device connected (see below),
-`adb shell getprop ro.product.cpu.abilist` lists what it runs: `arm64-v8a` first means the
-arm64 APK, only `armeabi-v7a` means the other one.
+This makes a few APK files in `build/app/outputs/flutter-apk/`. Which one you need depends on the
+system the device runs:
+
+| Device | APK |
+|---|---|
+| Almost every phone and tablet from the last years | `app-arm64-v8a-release.apk` |
+| **Chromecast with Google TV**, and many other TVs, sticks and boxes: a 32-bit system, also on 64-bit chips | `app-armeabi-v7a-release.apk` |
+| **Amazon Fire TV** sticks, even the 4K Max | `app-armeabi-v7a-release.apk` |
+
+On a TV, **check first**. With the device connected (see below), run:
+
+```sh
+adb shell getprop ro.product.cpu.abilist
+```
+
+If `arm64-v8a` is in the list, take the arm64 APK. If it only says `armeabi-v7a` (and maybe
+`armeabi`), take the other one. The wrong one fails with `INSTALL_FAILED_NO_MATCHING_ABIS`.
 
 ### Put it on a phone or tablet
 
@@ -81,24 +104,40 @@ arm64 APK, only `armeabi-v7a` means the other one.
   ```sh
   adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
   ```
-  (`adb` comes with the Android SDK, in `~/Android/Sdk/platform-tools/`).
+  The phone asks once to allow your computer. (No `adb`? See [step 1c](#1-get-the-tools-once).)
 - **Without a cable**: copy the APK to the phone (cloud drive, e-mail to yourself, USB) and
   tap it there. Android asks you to allow installing apps from that source: allow it once.
 
 ### Put it on an Android TV / Google TV
 
 1. On the TV: Settings → System → About → click *Android TV OS build* 7 times to switch on
-   *Developer options*; then Settings → System → Developer options → switch on *USB debugging*
-   (on Google TV also *Wireless debugging* if you see it).
-2. Find the TV's IP address (Settings → Network & Internet → your network).
-3. On your computer:
+   *Developer options*. Your computer must be on the same network as the TV.
+2. Connect. Which way depends on what the TV has under Settings → System → Developer options:
+   - **Wireless debugging** (Google TV, Android 11 and newer): switch it on and open it. Choose
+     *Pair device with pairing code*: the TV shows a six-digit code and an address with a port. On
+     your computer:
+     ```sh
+     adb pair 192.168.1.50:37123            # the address and port next to the code; then type the code
+     adb connect 192.168.1.50:41567         # the address and port on the Wireless debugging screen itself
+     ```
+     The two ports are different. You pair once per computer, but the port to **connect** to changes
+     every time wireless debugging is switched on (after a restart, say): look it up again then.
+   - **Only USB debugging** (older Android TV): switch it on, find the TV's IP address (Settings →
+     Network & Internet → your network) and run `adb connect 192.168.1.50:5555`. The TV asks once
+     to allow your computer: choose *Always allow*.
+3. See which APK the TV needs, and install that one:
    ```sh
-   adb connect 192.168.1.50:5555          # your TV's address
-   adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+   adb shell getprop ro.product.cpu.abilist
+   adb install -r build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk   # only armeabi-v7a in the list (Chromecast with Google TV)
+   adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk     # arm64-v8a in the list
    ```
-   The TV asks once to allow your computer: choose *Always allow*.
+   With more than one device connected, `adb devices` lists them; add `-s <address:port>` after `adb`
+   to choose the TV.
 
-Hevyfin then shows up in the TV's apps row. Sign in with the code shown on screen from Hevyfin on
+Switch debugging off again when you're done, if you like.
+
+Hevyfin then shows up in the TV's apps row. It first asks for your server's address (e.g.
+`http://192.168.1.10:8096`). Then sign in with the code shown on screen from Hevyfin on
 your phone (Settings → Sign in a TV) or from Jellyfin (Quick Connect), or with your password.
 
 ### Put it on an Amazon Fire TV (Fire TV Stick, 4K, 4K Max, Fire TV Cube)
@@ -124,7 +163,7 @@ Use **`app-armeabi-v7a-release.apk`** (Fire TV runs a 32-bit system).
      ```
      The Fire TV asks once to allow your computer: tick *Always allow* and choose OK.
    - **Without adb, with the Downloader app**: install *Downloader* from the Amazon Appstore.
-     On your computer, share the APK folder on your network:
+     On your computer, share the APK folder on your network (a firewall may have to let port 8000 in):
      ```sh
      cd build/app/outputs/flutter-apk && python3 -m http.server 8000
      ```
@@ -163,6 +202,11 @@ Android only installs an update over the old app if both were **signed with the 
   keyPassword=…
   ```
 
+  Write `storeFile` as a full path. `~/…` works too, and a path without a `/` in front counts from
+  the `android/` folder. On Windows, use forward slashes (`C:/Users/you/hevyfin-release.jks`): a
+  backslash means something else in this file. If something in the file is missing or wrong, the
+  build stops and says what.
+
   Keep a backup of the `.jks` file and its passwords: without them, no update will install over
   the app.
 
@@ -200,10 +244,18 @@ npm run build             # dist/, for /next/ (HEVYFIN_BASE=/ builds it for the 
 ## Admin panel (`admin/`)
 
 ```sh
-cd admin/frontend && npm ci && npm run dev          # http://localhost:5198, API on :5000
-cd admin/backend && pip install -r requirements.txt
+# in one terminal: the page, on http://localhost:5198 (it expects the API on :5000)
+cd admin/frontend && npm ci && npm run dev
+
+# in another: the API
+cd admin/backend
+python3 -m venv ~/.venvs/hevyfin-admin && . ~/.venvs/hevyfin-admin/bin/activate
+pip install -r requirements.txt
 SECRET_KEY=dev JELLYFIN_URL=http://jellyfin.local:8096 flask --app hevyfin_admin.wsgi run
-podman build -t localhost/hevyfin-admin:dev admin/  # or docker build
+python -m unittest discover -s tests                 # its tests need no server
+
+# the container, from the repository's folder
+podman build -t localhost/hevyfin-admin:dev -f admin/Containerfile admin/   # or docker build, the same way
 ```
 
 See [admin.md](admin.md).

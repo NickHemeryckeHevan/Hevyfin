@@ -111,11 +111,13 @@ class _CinemaPageState extends State<CinemaPage> {
                   style: TextStyle(fontSize: 40, fontWeight: FontWeight.w900, color: Hy.orange, fontStyle: FontStyle.italic),
                 ),
                 SizedBox(width: 16),
-                Padding(
-                  padding: EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    'Trailers, a countdown and an intermission. Come in late and you miss the start.',
-                    style: TextStyle(color: Hy.textDim, fontSize: 18),
+                Flexible(
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      'Trailers, a countdown and an intermission. Come in late and you miss the start.',
+                      style: TextStyle(color: Hy.textDim, fontSize: 18),
+                    ),
                   ),
                 ),
               ],

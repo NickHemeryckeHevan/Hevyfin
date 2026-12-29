@@ -370,8 +370,9 @@ class _BioState extends State<_Bio> {
   @override
   Widget build(BuildContext context) {
     final long = widget.text.length > 320;
-    return GestureDetector(
+    return InkWell(
       onTap: long ? () => setState(() => _open = !_open) : null,
+      borderRadius: BorderRadius.circular(8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

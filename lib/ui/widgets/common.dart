@@ -16,6 +16,7 @@ import '../../theme.dart';
 import 'billboard.dart' show prewarmPlay;
 import 'spotlight.dart';
 import 'tv_keyboard.dart';
+import '../tv_focus.dart';
 
 JellyfinClient jf(BuildContext context) => context.read<AppState>().client!;
 
@@ -70,6 +71,9 @@ class HoverScale extends StatefulWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final double scale;
+
+  /// The TV's frame goes around the outside: for cards with words up to their edge.
+  final bool outside;
   final bool autofocus;
 
   /// Corner radius of the focus outline (use a large one for round things).
@@ -80,6 +84,7 @@ class HoverScale extends StatefulWidget {
   final ValueChanged<bool>? onFocus;
   const HoverScale({
     super.key,
+    this.outside = false,
     required this.child,
     this.onTap,
     this.onLongPress,
@@ -167,7 +172,11 @@ class _HoverScaleState extends State<HoverScale> {
             foregroundDecoration: BoxDecoration(
               borderRadius: BorderRadius.circular(widget.radius),
               // TV: a bold white frame you can see from the sofa; elsewhere orange.
-              border: Border.all(color: _focus ? (Device.isTv ? Colors.white : Hy.orange) : Colors.transparent, width: Device.isTv ? 4 : 3),
+              border: Border.all(
+                color: _focus ? (Device.isTv ? Colors.white : Hy.orange) : Colors.transparent,
+                width: Device.isTv ? 4 : 3,
+                strokeAlign: widget.outside && Device.isTv ? BorderSide.strokeAlignOutside : BorderSide.strokeAlignInside,
+              ),
             ),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(widget.radius),
@@ -308,6 +317,42 @@ class PosterCard extends StatelessWidget {
   }
 }
 
+/// A story arc in the search results: its own poster, which opens the arc.
+class ArcCard extends StatelessWidget {
+  final Stop arc;
+  final double width;
+  const ArcCard(this.arc, {super.key, this.width = 150});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: width,
+    child: HoverScale(
+      onTap: () => context.push(arc.route),
+      child: AspectRatio(
+        aspectRatio: 2 / 3,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(Hy.radius),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (arc.art != null)
+                NetImage(jf(context).stopPoster(arc, width: (width * 2).round()), fallbackText: arc.title)
+              else
+                // No poster of its own (yet): its name says what it is.
+                Container(
+                  decoration: BoxDecoration(gradient: Hy.gradientFor(arc.title)),
+                  padding: const EdgeInsets.all(12),
+                  alignment: Alignment.bottomLeft,
+                  child: Text('${arc.group ?? arc.item.name}\n${arc.title}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, height: 1.2)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class _CornerBadge extends StatelessWidget {
   final IconData? icon;
   final String? text;
@@ -344,12 +389,15 @@ class LandscapeCard extends StatelessWidget {
   final Item item;
   final double width;
   final VoidCallback? onTap;
-  const LandscapeCard(this.item, {super.key, this.width = 280, this.onTap});
+
+  /// In a row of one show's episodes: the episode's own name on top, and a tick once watched.
+  final bool ofShow;
+  const LandscapeCard(this.item, {super.key, this.width = 280, this.onTap, this.ofShow = false});
 
   @override
   Widget build(BuildContext context) {
     final c = jf(context);
-    final sub = item.isEpisode ? '${item.episodeCode}  ${item.name}' : (item.year?.toString() ?? '');
+    final sub = ofShow ? [item.episodeCode, if (item.runtime != null) '${item.runtime!.inMinutes} min'].join('  ·  ') : item.isEpisode ? '${item.episodeCode}  ${item.name}' : (item.year?.toString() ?? '');
     return SizedBox(
       width: width,
       child: HoverScale(
@@ -389,6 +437,7 @@ class LandscapeCard extends StatelessWidget {
                         child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 28),
                       ),
                     ),
+                    if (ofShow && item.played) const Positioned(top: 6, right: 6, child: _CornerBadge(icon: Icons.check_rounded)),
                     if (item.progress != null) Positioned(left: 0, right: 0, bottom: 0, child: ProgressStrip(item.progress!)),
                   ],
                 ),
@@ -396,7 +445,7 @@ class LandscapeCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              item.displayTitle,
+              ofShow ? item.name : item.displayTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
@@ -1082,7 +1131,7 @@ Future<int?> showBlurPicker(BuildContext context, List<String> labels, {int? sel
     filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
     // No blur on TV: too heavy for TV chips; the dark tint is enough.
     enabled: !Device.isTv,
-    child: Material(
+    child: TvArea(child: Material(
       color: Colors.black.withValues(alpha: Device.isTv ? .88 : .72),
       child: SafeArea(
         child: Stack(
@@ -1095,26 +1144,13 @@ Future<int?> showBlurPicker(BuildContext context, List<String> labels, {int? sel
                 itemBuilder: (ctx, i) => FadeIn(
                   delay: Duration(milliseconds: 18 * i.clamp(0, 20)),
                   from: const Offset(0, .3),
-                  child: InkWell(
-                    onTap: () => Navigator.pop(ctx, i),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                      child: Text(
-                        labels[i],
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: i == selected ? 22 : 19,
-                          fontWeight: i == selected ? FontWeight.w800 : FontWeight.w500,
-                          color: i == selected ? Colors.white : Hy.textDim,
-                        ),
-                      ),
-                    ),
-                  ),
+                  child: PickerLine(labels[i], on: i == selected, autofocus: i == (selected ?? 0), onTap: () => Navigator.pop(ctx, i)),
                 ),
               ),
             ),
             // Bottom centre like Netflix; top right in landscape so it doesn't cover the list.
-            Positioned(
+            // (A remote has Back for this.)
+            if (!Device.isTv) Positioned(
               left: MediaQuery.sizeOf(ctx).height < 500 ? null : 0,
               right: MediaQuery.sizeOf(ctx).height < 500 ? 24 : 0,
               top: MediaQuery.sizeOf(ctx).height < 500 ? 16 : null,
@@ -1135,9 +1171,49 @@ Future<int?> showBlurPicker(BuildContext context, List<String> labels, {int? sel
           ],
         ),
       ),
-    ),
+    )),
   ),
 );
+
+/// A line of a full-screen picker. Under a remote it's a white bar with black text.
+class PickerLine extends StatefulWidget {
+  final String label;
+  final bool on, autofocus;
+  final VoidCallback onTap;
+  const PickerLine(this.label, {super.key, this.on = false, this.autofocus = false, required this.onTap});
+  @override
+  State<PickerLine> createState() => _PickerLineState();
+}
+
+class _PickerLineState extends State<PickerLine> {
+  bool _focus = false;
+  @override
+  Widget build(BuildContext context) {
+    final lit = _focus && Device.isTv;
+    return Center(
+      child: InkWell(
+        autofocus: widget.autofocus && Device.isTv,
+        onFocusChange: (v) => setState(() => _focus = v),
+        onTap: widget.onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          width: Device.isTv ? 520 : double.infinity,
+          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
+          decoration: BoxDecoration(color: lit ? Colors.white : Colors.transparent, borderRadius: BorderRadius.circular(8)),
+          child: Text(
+            widget.label,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: widget.on ? 22 : 19,
+              fontWeight: widget.on || lit ? FontWeight.w800 : FontWeight.w500,
+              color: lit ? Colors.black : (widget.on ? Colors.white : Hy.textDim),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// When the remote moves onto something inside [child] (the banner's buttons), scroll the
 /// page all the way to the top so the whole banner shows again, like Netflix.

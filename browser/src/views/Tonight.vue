@@ -2,7 +2,7 @@
 // "What tonight?": ask the recommendation service (if any) in your own words, or tap a few choices and get three ideas from
 // the library (port of lib/ui/pages/tonight.dart and lib/state/tonight.dart). ?ask= from
 // Search puts the question to it straight away.
-import { nextTick, onMounted, reactive, ref } from 'vue'
+import { nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Pic from '../components/Pic.vue'
@@ -26,6 +26,7 @@ const picks = ref(null)
 const why = ref({})
 const niqlSays = ref(null)
 const asking = ref(false)
+let wrote = route.query.ask || ''
 const results = ref(null)
 document.title = 'What tonight? · Hevyfin'
 
@@ -95,6 +96,7 @@ async function ask() {
   const q = question.value.trim()
   if (!q || asking.value) return
   asking.value = true
+  wrote = q
   router.replace({ query: { ask: q } })
   try {
     const a = await askNiql(q)
@@ -124,6 +126,14 @@ function meta(i) {
 }
 
 onMounted(() => niqlOn && question.value && ask())
+// Another question from outside: not the address ask() just wrote.
+watch(() => (route.path === '/tonight' ? route.query.ask || '' : null), (v) => {
+  if (v === null || v === wrote) return
+  wrote = question.value = v
+  picks.value = niqlSays.value = null
+  why.value = {}
+  if (niqlOn && v) ask()
+})
 </script>
 
 <template>
